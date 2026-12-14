@@ -209,6 +209,9 @@ struct Shared {
     player_blips: bool,
     /// What the race resource asked the map to show (`race.marks`).
     race_marks: Vec<crate::race::Mark>,
+    /// What each other resource asked the map to show (`map.marks`), by
+    /// resource name.
+    map_marks: std::collections::BTreeMap<String, Vec<crate::race::Mark>>,
     /// The organizers the race resource asked for (`race.organizers`).
     race_organizers: Vec<crate::race_organizers::Want>,
     /// The words of the game's interaction on each organizer
@@ -547,6 +550,8 @@ struct Runtime {
     engine_gate: Option<bool>,
     player_blips: crate::playerblips::PlayerBlips,
     race_marks: crate::race::RaceMarks,
+    /// The game's blips and checkpoints for `map.marks`, all resources together.
+    map_marks: crate::race::RaceMarks,
     race_organizers: crate::race_organizers::Organizers,
     /// The game prompt shown for the race resource (handle, words), and how
     /// the focused organizer was last seen.
@@ -777,6 +782,8 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             let enabled = s.player_blips && rt.running.contains_key(crate::playerblips::RESOURCE);
             crate::low_fps::span("blips", || rt.player_blips.tick(m, enabled, s.view.as_ref()));
             rt.race_marks.tick(m, rt.running.contains_key(crate::race::RESOURCE), &s.race_marks);
+            let mine = crate::race::merged(&s.map_marks);
+            rt.map_marks.tick(m, !mine.is_empty(), &mine);
             rt.race_organizers.tick(m, rt.running.contains_key(crate::race::RESOURCE), &s.race_organizers, s.race_organizer_words.as_deref());
         }
         {
@@ -905,6 +912,7 @@ pub fn stop_all(m: &Mod) {
         }
         rt.player_blips.clear(m);
         rt.race_marks.clear(m);
+        rt.map_marks.clear(m);
         rt.race_organizers.clear(m);
         rt.race_car.clear(m);
         crate::list_menu::close(m);
@@ -1247,6 +1255,8 @@ impl Runtime {
             s.player_blips = false;
             self.player_blips.retire(m);
         }
+        // Its map marks go with it; the next tick takes them off the map.
+        s.map_marks.remove(name);
         if name == crate::race::RESOURCE {
             s.race_marks.clear();
             s.race_organizers.clear();
@@ -1899,6 +1909,29 @@ impl Runtime {
         vm.function("", "execute", move |_, line: String| {
             shared.borrow_mut().out.push(Out::Execute(line));
             Ok(())
+        })?;
+
+        // `map.marks(list)`: this resource's marks on the map, a list of
+        // `{x, y, z, kind, label?}` as `race.marks` takes them (`next` and
+        // `finish` also stand as the game's checkpoint beam). Nil or an empty
+        // list takes them off. All resources share the 20 the game is given.
+        // True when this build can draw them; false: show it another way.
+        let (shared, owner, supported) = (self.shared.clone(), name.clone(), crate::race::supported(m));
+        vm.function("map", "marks", move |_, list: Option<Table>| {
+            let marks = match list {
+                Some(l) => crate::race::parse(&l)?,
+                None => Vec::new(),
+            };
+            if !supported {
+                return Ok(false);
+            }
+            let mut sh = shared.borrow_mut();
+            if marks.is_empty() {
+                sh.map_marks.remove(&owner);
+            } else {
+                sh.map_marks.insert(owner.clone(), marks);
+            }
+            Ok(true)
         })?;
 
         // `ui.game_notice(kind, title, line?, seconds?)`: the game's own
