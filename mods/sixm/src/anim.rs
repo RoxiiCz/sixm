@@ -434,6 +434,8 @@ struct Current {
     cancel_on_move: bool,
     prop: Option<larp_net::proto::Prop>,
     owner: Option<String>,
+    /// The body it plays on: a stop goes there even after a change of character.
+    ped: Guid,
     at: Instant,
 }
 
@@ -452,16 +454,26 @@ struct Own {
     given: Option<larp_net::proto::Prop>,
 }
 
-static OWN_PLAY: Mutex<Own> = Mutex::new(Own {
-    pending: None,
-    current: None,
-    stop: None,
-    playing: false,
-    blocks: Vec::new(),
-    watch: None,
-    note: String::new(),
-    given: None,
-});
+impl Own {
+    const fn new() -> Own {
+        Own {
+            pending: None,
+            current: None,
+            stop: None,
+            playing: false,
+            blocks: Vec::new(),
+            watch: None,
+            note: String::new(),
+            given: None,
+        }
+    }
+}
+
+static OWN_PLAY: Mutex<Own> = Mutex::new(Own::new());
+
+/// Tests that use our one clip state take turns.
+#[cfg(test)]
+pub(crate) static OWN_TESTS: Mutex<()> = Mutex::new(());
 
 fn own_play() -> std::sync::MutexGuard<'static, Own> {
     OWN_PLAY.lock().unwrap_or_else(|e| e.into_inner())
@@ -543,7 +555,8 @@ pub fn request(owner: &str, dict: &str, clip: &str, how: How) -> Result<(), &'st
         return Err("prop: a model and a bone below 4096");
     }
     let mut own = own_play();
-    own.stop = None;
+    // A stop asked before stays: it ends the clip running now, whether or
+    // not this one ever loads.
     own.pending = Some(OwnPlay {
         dict,
         clip,
@@ -589,6 +602,116 @@ pub fn release(owner: &str) {
     request_stop(owner, 1.);
 }
 
+/// A native call `step` decides on; `tick_play` makes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Act {
+    Stop {
+        ped: Guid,
+        dict: u32,
+        clip: u32,
+        blend: f32,
+    },
+    Load(u32),
+    Play {
+        ped: Guid,
+    },
+}
+
+/// What the game said this tick, for `step`.
+struct Seen<'a> {
+    /// Our ped now (none: loading or dead).
+    me: Option<Guid>,
+    loaded: &'a dyn Fn(u32) -> bool,
+    plays: &'a dyn Fn(Guid, u32, u32) -> bool,
+    moving: bool,
+}
+
+/// One tick of our own clip, without the game: what was asked to stop
+/// stops on the body it plays on, a request too old is dropped before it
+/// can play, a clip on a body we no longer have is stopped there, walking
+/// ends a clip that asks for it, and a request plays once its dictionary is
+/// in. Returns the calls to make, in order.
+fn step(own: &mut Own, seen: &Seen, now: Instant) -> Vec<Act> {
+    let mut acts = Vec::new();
+    let since = |at: Instant| now.saturating_duration_since(at).as_millis();
+    if own
+        .pending
+        .as_ref()
+        .is_some_and(|p| since(p.asked) > LOAD_WITHIN_MS)
+    {
+        let p = own.pending.take().expect("checked");
+        own.note = format!(
+            "{:08X}/{:08X} not started within {} s",
+            p.dict,
+            p.clip,
+            LOAD_WITHIN_MS / 1000
+        );
+    }
+    let end = |own: &mut Own, acts: &mut Vec<Act>, blend: f32, why: &str| {
+        if let Some(c) = own.current.take() {
+            acts.push(Act::Stop {
+                ped: c.ped,
+                dict: c.dict,
+                clip: c.clip,
+                blend,
+            });
+            own.note = format!("{why} {:08X}/{:08X}", c.dict, c.clip);
+        }
+        own.playing = false;
+    };
+    if let Some(blend) = own.stop.take() {
+        end(own, &mut acts, blend, "stopped");
+    }
+    let Some(me) = seen.me else { return acts };
+    if own.current.as_ref().is_some_and(|c| c.ped != me) {
+        end(own, &mut acts, 1., "left with the old body:");
+    }
+    if own
+        .current
+        .as_ref()
+        .is_some_and(|c| c.cancel_on_move && since(c.at) > SETTLE_MS)
+        && seen.moving
+    {
+        end(own, &mut acts, MOVE_BLEND, "walked out of");
+    }
+    if let Some(c) = &own.current {
+        let on = (seen.plays)(c.ped, c.dict, c.clip);
+        own.playing = on;
+        if !on && since(c.at) > SETTLE_MS {
+            own.note = format!("ended {:08X}/{:08X}", c.dict, c.clip);
+            own.current = None;
+        }
+    }
+    let Some(p) = own.pending.clone() else {
+        return acts;
+    };
+    acts.push(Act::Load(p.dict));
+    if !(seen.loaded)(p.dict) {
+        return acts;
+    }
+    acts.push(Act::Play { ped: me });
+    own.pending = None;
+    own.playing = false;
+    own.current = Some(Current {
+        dict: p.dict,
+        clip: p.clip,
+        cancel_on_move: p.cancel_on_move,
+        prop: p.prop,
+        owner: p.owner.clone(),
+        ped: me,
+        at: now,
+    });
+    own.note = format!(
+        "started {:08X}/{:08X} for {} flags {:X} after {} ms",
+        p.dict,
+        p.clip,
+        p.owner.as_deref().unwrap_or("the console"),
+        p.flags,
+        since(p.asked)
+    );
+    acts
+}
+
 /// Stops, starts what was asked once its dictionary is in, notes whether
 /// the current clip still plays, and keeps our networks looked up while our
 /// keys are watched.
@@ -611,20 +734,10 @@ fn tick_play(m: &Mod) {
     if own.pending.is_none() && own.watch.is_none() && own.current.is_none() && own.stop.is_none() {
         return;
     }
-    let Some(me) = larp_mod_api::game::player_ped(m) else {
-        return;
-    };
-    if let Some(blend) = own.stop.take()
-        && let Some(c) = own.current.take()
+    let me = larp_mod_api::game::player_ped(m);
+    if let Some(me) = me
+        && let Some(at) = own.watch
     {
-        m.call(
-            natives::STOP_ANIM_TASK,
-            &Args::new().guid(me).hash(c.dict).hash(c.clip).float(blend),
-        );
-        own.playing = false;
-        own.note = format!("stopped {:08X}/{:08X}", c.dict, c.clip);
-    }
-    if let Some(at) = own.watch {
         if at.elapsed().as_millis() > WATCH_MS {
             own.watch = None;
         } else if hook()
@@ -633,76 +746,72 @@ fn tick_play(m: &Mod) {
             *o = networks(me);
         }
     }
-    if let Some(c) = own.current.clone()
-        && c.cancel_on_move
-        && c.at.elapsed().as_millis() > SETTLE_MS
-        && moving_input(m)
-    {
+    let loaded = |dict: u32| {
+        m.call(natives::HAS_ANIM_DICT_LOADED, &Args::new().hash(dict))
+            .is_some_and(|r| r.bool())
+    };
+    let plays = |ped: Guid, dict: u32, clip: u32| playing(m, ped, dict, clip).0;
+    let wants_move = own.current.as_ref().is_some_and(|c| c.cancel_on_move);
+    let seen = Seen {
+        me,
+        loaded: &loaded,
+        plays: &plays,
+        moving: wants_move && moving_input(m),
+    };
+    let pending = own.pending.clone();
+    let note = own.note.clone();
+    for act in step(&mut own, &seen, Instant::now()) {
+        match act {
+            Act::Stop {
+                ped,
+                dict,
+                clip,
+                blend,
+            } => {
+                m.call(
+                    natives::STOP_ANIM_TASK,
+                    &Args::new().guid(ped).hash(dict).hash(clip).float(blend),
+                );
+            }
+            Act::Load(dict) => {
+                m.call(natives::REQUEST_ANIM_DICT, &Args::new().hash(dict));
+            }
+            Act::Play { ped } => {
+                let Some(p) = &pending else { continue };
+                let block = play_block(p.dict, p.clip, p.flags, p.duration);
+                m.call(
+                    natives::PLAY_ENTITY_SCRIPTED_ANIM,
+                    &Args::new().guid(ped).u64(block.as_ptr() as u64),
+                );
+                // The game may read the block after this call returns.
+                own.blocks.push(block);
+                if own.blocks.len() > 4 {
+                    own.blocks.remove(0);
+                }
+            }
+        }
+    }
+    if own.note != note {
+        m.log(&format!("anim: {}", own.note));
+    }
+}
+
+/// The mod goes: our clip stops now, on the body it plays on, as no tick
+/// comes after this; what was asked is dropped and the prop goes.
+pub fn unload(m: &Mod) {
+    let mut own = own_play();
+    own.pending = None;
+    own.stop = None;
+    own.playing = false;
+    if let Some(c) = own.current.take() {
         m.call(
             natives::STOP_ANIM_TASK,
-            &Args::new()
-                .guid(me)
-                .hash(c.dict)
-                .hash(c.clip)
-                .float(MOVE_BLEND),
+            &Args::new().guid(c.ped).hash(c.dict).hash(c.clip).float(1.),
         );
-        own.current = None;
-        own.playing = false;
-        own.note = format!("walked out of {:08X}/{:08X}", c.dict, c.clip);
     }
-    if let Some(c) = own.current.clone() {
-        let (on, _) = playing(m, me, c.dict, c.clip);
-        own.playing = on;
-        if !on && c.at.elapsed().as_millis() > SETTLE_MS {
-            own.current = None;
-            own.note = format!("ended {:08X}/{:08X}", c.dict, c.clip);
-        }
+    if own.given.take().is_some() {
+        crate::held::give(None);
     }
-    let Some(p) = own.pending.clone() else { return };
-    m.call(natives::REQUEST_ANIM_DICT, &Args::new().hash(p.dict));
-    if !m
-        .call(natives::HAS_ANIM_DICT_LOADED, &Args::new().hash(p.dict))
-        .is_some_and(|r| r.bool())
-    {
-        if p.asked.elapsed().as_millis() > LOAD_WITHIN_MS {
-            own.pending = None;
-            own.note = format!(
-                "dictionary {:08X} did not load in {} s",
-                p.dict,
-                LOAD_WITHIN_MS / 1000
-            );
-            m.log(&format!("anim: {}", own.note));
-        }
-        return;
-    }
-    let block = play_block(p.dict, p.clip, p.flags, p.duration);
-    m.call(
-        natives::PLAY_ENTITY_SCRIPTED_ANIM,
-        &Args::new().guid(me).u64(block.as_ptr() as u64),
-    );
-    own.blocks.push(block);
-    if own.blocks.len() > 4 {
-        own.blocks.remove(0);
-    }
-    own.pending = None;
-    own.playing = false;
-    own.current = Some(Current {
-        dict: p.dict,
-        clip: p.clip,
-        cancel_on_move: p.cancel_on_move,
-        prop: p.prop,
-        owner: p.owner.clone(),
-        at: Instant::now(),
-    });
-    own.note = format!(
-        "started {:08X}/{:08X} for {} flags {:X} after {} ms",
-        p.dict,
-        p.clip,
-        p.owner.as_deref().unwrap_or("the console"),
-        p.flags,
-        p.asked.elapsed().as_millis()
-    );
-    m.log(&format!("anim: {}", own.note));
 }
 
 fn playing(m: &Mod, me: Guid, dict: u32, clip: u32) -> (bool, f32) {
@@ -759,7 +868,6 @@ pub fn command(m: &Mod, args: &[&str]) -> Result<String, String> {
                 flags = u32::from_str_radix(word.trim_start_matches("0x"), 16)
                     .map_err(|_| "flags: a hex number")?;
             }
-            own.stop = None;
             own.pending = Some(OwnPlay {
                 dict,
                 clip,
@@ -803,7 +911,7 @@ pub fn command(m: &Mod, args: &[&str]) -> Result<String, String> {
                 out += &format!("; at ({:.2}, {:.2}, {:.2})", at.x, at.y, at.z);
             }
             if let Some(c) = &own.current {
-                let (on, time) = playing(m, me, c.dict, c.clip);
+                let (on, time) = playing(m, c.ped, c.dict, c.clip);
                 out += &format!("; {:08X}/{:08X} playing {on}, time {time}", c.dict, c.clip);
             }
             Ok(out)
@@ -858,6 +966,7 @@ mod tests {
 
     #[test]
     fn resources_play_and_stop_only_their_own_clip() {
+        let _turn = OWN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         assert!(request("rp-anim", "", "clip", How::default()).is_err());
         assert!(request("rp-anim", "dict with space", "clip", How::default()).is_err());
         assert!(request("rp-anim", "dict", "clip", How { duration: Some(0), ..How::default() }).is_err());
@@ -876,7 +985,7 @@ mod tests {
         assert!(playing_for("rp-anim"));
         assert!(request_stop("rp-anim", 1.));
         assert!(!playing_for("rp-anim"));
-        own_play().current = Some(Current { dict: 1, clip: 2, cancel_on_move: false, prop: None, owner: Some("rp-anim".into()), at: Instant::now() });
+        own_play().current = Some(Current { dict: 1, clip: 2, cancel_on_move: false, prop: None, owner: Some("rp-anim".into()), ped: Guid { low: 1, high: 0 }, at: Instant::now() });
         release("rp-anim");
         assert_eq!(own_play().stop, Some(1.));
         let mut own = own_play();
@@ -929,5 +1038,98 @@ mod tests {
         assert!(decode(&[0x5C, 0x1C]).is_none());
         // A tag with a count the body cannot hold.
         assert!(decode(&[2, 0x5C, 0x1C]).is_none());
+    }
+
+    mod lifecycle {
+        use super::super::*;
+        use std::time::Duration;
+
+        const ONE: Guid = Guid { low: 1, high: 0 };
+        const TWO: Guid = Guid { low: 2, high: 0 };
+
+        fn asked(dict: u32, at: Instant) -> OwnPlay {
+            OwnPlay {
+                dict,
+                clip: 2,
+                flags: 0x4000,
+                duration: None,
+                cancel_on_move: false,
+                prop: None,
+                owner: Some("r".into()),
+                asked: at,
+            }
+        }
+
+        fn running(dict: u32, ped: Guid, at: Instant, cancel_on_move: bool) -> Current {
+            Current { dict, clip: 2, cancel_on_move, prop: None, owner: Some("r".into()), ped, at }
+        }
+
+        fn tick(own: &mut Own, me: Option<Guid>, loaded: bool, moving: bool, now: Instant) -> Vec<Act> {
+            let is_loaded = move |_: u32| loaded;
+            let plays = |_: Guid, _: u32, _: u32| true;
+            step(own, &Seen { me, loaded: &is_loaded, plays: &plays, moving }, now)
+        }
+
+        #[test]
+        fn a_stop_holds_when_a_replacement_never_loads() {
+            let t = Instant::now();
+            let mut own = Own::new();
+            own.current = Some(running(0xA, ONE, t, false));
+            own.stop = Some(1.);
+            own.pending = Some(asked(0xB, t));
+            let acts = tick(&mut own, Some(ONE), false, false, t);
+            assert_eq!(acts, [Act::Stop { ped: ONE, dict: 0xA, clip: 2, blend: 1. }, Act::Load(0xB)]);
+            assert!(own.current.is_none());
+            // The replacement never loads: it goes, and nothing plays.
+            let late = t + Duration::from_millis(LOAD_WITHIN_MS as u64 + 1);
+            assert!(tick(&mut own, Some(ONE), true, false, late).is_empty());
+            assert!(own.pending.is_none() && own.current.is_none());
+        }
+
+        #[test]
+        fn a_stale_request_is_dropped_before_the_player_is_back() {
+            let t = Instant::now();
+            let mut own = Own::new();
+            own.pending = Some(asked(0xB, t));
+            assert!(tick(&mut own, None, true, false, t + Duration::from_secs(1)).is_empty());
+            assert!(own.pending.is_some(), "still in time");
+            let late = t + Duration::from_millis(LOAD_WITHIN_MS as u64 + 1);
+            assert!(tick(&mut own, Some(ONE), true, false, late).is_empty());
+            assert!(own.pending.is_none() && own.current.is_none());
+        }
+
+        #[test]
+        fn a_clip_ends_on_the_body_that_played_it() {
+            let t = Instant::now();
+            let mut own = Own::new();
+            own.current = Some(running(0xA, ONE, t, false));
+            // A change of character: the old body's clip is stopped there.
+            assert_eq!(
+                tick(&mut own, Some(TWO), true, false, t),
+                [Act::Stop { ped: ONE, dict: 0xA, clip: 2, blend: 1. }]
+            );
+            assert!(own.current.is_none());
+            // A stop while no player is there still reaches the clip's body.
+            own.current = Some(running(0xA, ONE, t, false));
+            own.stop = Some(2.);
+            assert_eq!(tick(&mut own, None, true, false, t), [Act::Stop { ped: ONE, dict: 0xA, clip: 2, blend: 2. }]);
+        }
+
+        #[test]
+        fn a_request_plays_on_the_body_we_have_and_walking_ends_only_what_asks() {
+            let t = Instant::now();
+            let mut own = Own::new();
+            own.pending = Some(asked(0xB, t));
+            assert_eq!(tick(&mut own, Some(TWO), true, false, t), [Act::Load(0xB), Act::Play { ped: TWO }]);
+            assert_eq!(own.current.as_ref().map(|c| (c.dict, c.ped)), Some((0xB, TWO)));
+            let later = t + Duration::from_millis(SETTLE_MS as u64 + 1);
+            assert!(tick(&mut own, Some(TWO), true, true, later).is_empty(), "it doesn't ask to end by walking");
+            own.current = Some(running(0xC, TWO, t, true));
+            assert!(tick(&mut own, Some(TWO), true, true, t).is_empty(), "not right after it started");
+            assert_eq!(
+                tick(&mut own, Some(TWO), true, true, later),
+                [Act::Stop { ped: TWO, dict: 0xC, clip: 2, blend: MOVE_BLEND }]
+            );
+        }
     }
 }

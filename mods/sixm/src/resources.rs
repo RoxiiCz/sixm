@@ -501,6 +501,20 @@ fn input_claims(vm: &Vm, shared: &Rc<RefCell<Shared>>) -> Result<(), String> {
 }
 
 /// Only the failing handler's new claims are lost. Never undo a release.
+/// A resource's scripts end: `resource_stopping` runs first, then the clip
+/// they played on our ped goes, so nothing asked for while stopping is left.
+fn end_scripts(vm: &Vm, name: &str) -> Vec<String> {
+    let errors = vm.fire("resource_stopping", &[]);
+    crate::anim::release(name);
+    errors
+}
+
+/// A resource that never ran: what its scripts asked for while loading goes.
+fn drop_claims(shared: &RefCell<Shared>, name: &str) {
+    shared.borrow_mut().release_input(name);
+    crate::anim::release(name);
+}
+
 fn run_started(shared: &RefCell<Shared>, vm: &Vm) -> Vec<String> {
     let owner = vm.name();
     vm.fire_with_rollback("resource_started", &[Json::from(owner)], || {
@@ -1267,13 +1281,11 @@ impl Runtime {
         if name == "moderation" { self.check_intent(None); }
         let Some(r) = self.running.remove(name) else { return };
         self.refresh_commands();
-        // What it played on our ped ends with it.
-        crate::anim::release(name);
         if name == larp_net::server::VOICE_RESOURCE {
             VOICE_RUNNING.store(false, std::sync::atomic::Ordering::Release);
             VOICE_WIDEBAND.store(false, std::sync::atomic::Ordering::Release);
         }
-        for e in r.vm.fire("resource_stopping", &[]) {
+        for e in end_scripts(&r.vm, name) {
             say(m, &format!("[{name}] {e}"), Tone::Warn);
         }
         let mut s = self.shared.borrow_mut();
@@ -1413,7 +1425,7 @@ impl Runtime {
             Err(e) => {
                 // A script can ask for input before a later load fails.
                 // No running VM means stop() will never release its claims.
-                self.shared.borrow_mut().release_input(&name);
+                drop_claims(&self.shared, &name);
                 if !(name.eq_ignore_ascii_case(crate::directory::OWNER) || name.eq_ignore_ascii_case(crate::console_ui::OWNER)) {
                     crate::nui::unmount(&name);
                 }
@@ -2356,6 +2368,20 @@ mod input_tests {
         let shared = Rc::new(RefCell::new(Shared::default()));
         input_claims(&vm, &shared).unwrap();
         (vm, shared)
+    }
+
+    #[test]
+    fn a_clip_asked_for_while_stopping_or_before_a_failed_start_goes() {
+        let _turn = crate::anim::OWN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (vm, shared) = editor();
+        super::anim_api(&vm).unwrap();
+        vm.load("handlers", r#"on("resource_stopping", function() anim.play("dict", "clip") end)"#).unwrap();
+        assert!(super::end_scripts(&vm, "editor").is_empty());
+        assert!(!crate::anim::playing_for("editor"), "asked while stopping, after the release");
+        vm.load("loading", r#"anim.play("dict", "clip")"#).unwrap();
+        assert!(crate::anim::playing_for("editor"));
+        super::drop_claims(&shared, "editor");
+        assert!(!crate::anim::playing_for("editor"), "a start that failed leaves no clip");
     }
 
     #[test]

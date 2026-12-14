@@ -412,6 +412,8 @@ fn main(m: Mod) {
         protection::drain(&unloader);
         skin::stop(&unloader);
         resources::unload(&unloader);
+        // After the resources: a clip they leave is stopped now, with no tick to come.
+        anim::unload(&unloader);
         directory::hide();
         nui::shutdown();
         console::unload(&unloader);
