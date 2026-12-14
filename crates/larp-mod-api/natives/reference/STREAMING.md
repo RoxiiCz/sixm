@@ -52,7 +52,7 @@
 | 58A5FA329C21404B |  | slots `v f` -> `-` |  | title+0x4462270 |
 | F280EAF2AC80BB34 | DOES_ANIM_DICT_EXIST | bool DOES_ANIM_DICT_EXIST(int p0) | db | title+0x4468bb0 |
 | A30F4C78C1697E9D |  | slots `i` -> `q` |  | title+0x4468c10 |
-| FF64BF35D8009017 | HAS_ANIM_DICT_LOADED | bool HAS_ANIM_DICT_LOADED(int p0) | db | title+0x4469400 |
+| FF64BF35D8009017 | HAS_ANIM_DICT_LOADED | bool HAS_ANIM_DICT_LOADED(int dict) | ours | Live 2026-12-14: dict as joaat of its name; true a frame or two after REQUEST_ANIM_DICT for the dictionaries tried. |
 | 40685E48ED5D7DE5 |  | slots `v` -> `q` |  | title+0x4469460 |
 | 25E33C4DE0DC2949 | HAS_CLIP_SET_LOADED | bool HAS_CLIP_SET_LOADED(int p0) | db | title+0x44694c0 |
 | AA54B6477A470FBA |  | slots `i` -> `q` |  | title+0x4469520 |
@@ -72,7 +72,7 @@
 | 8FBDCB9F60CB7219 |  | slots `i` -> `-` |  | title+0x4469cf0 |
 | 4BFEB469A5C1A308 | REMOVE_IPL_HASH | void REMOVE_IPL_HASH(Any p0) | db | title+0x4469d40 |
 | 61E37E5D0DF7997D | REMOVE_NAMED_PTFX_ASSET | void REMOVE_NAMED_PTFX_ASSET(int p0) | db | title+0x4469d90 |
-| CDE06B4B579D5D52 | REQUEST_ANIM_DICT | void REQUEST_ANIM_DICT(int p0) | db | title+0x4469de0 |
+| CDE06B4B579D5D52 | REQUEST_ANIM_DICT | void REQUEST_ANIM_DICT(int dict) | ours | Live 2026-12-14: dict is joaat of the lowercase dictionary name (ambient@iteminteraction@cellphone@lh@portrait@hud = 0x44450408), not a string. |
 | 857DFED91089EE4A | REQUEST_CLIP_SET | void REQUEST_CLIP_SET(int p0) | db | title+0x4469e30 |
 | 9D5FCC36F5C8DF0E | REQUEST_COLLISION_AT_COORD | void REQUEST_COLLISION_AT_COORD(Vector3 p0) | db | title+0x4469e80 |
 | 8C866061FC2240D2 |  | slots `i` -> `-` |  | title+0x4469ee0 |

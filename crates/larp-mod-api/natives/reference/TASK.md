@@ -174,7 +174,7 @@
 | E890D75D3AD79003 | IS_PED_RUNNING | bool IS_PED_RUNNING(Entity p0) | db | title+0x44c1430 |
 | D3F03E97A81BA832 | IS_PED_SPRINTING | bool IS_PED_SPRINTING(Entity p0) | db | title+0x44c14b0 |
 | D21B81F61BA480DD | IS_PED_STRAFING | bool IS_PED_STRAFING(Entity p0) | db | title+0x44c1530 |
-| B818030E885E113A | PLAY_ENTITY_SCRIPTED_ANIM | void PLAY_ENTITY_SCRIPTED_ANIM(Entity p0, Any p1) | db | title+0x44c15b0 |
+| B818030E885E113A | PLAY_ENTITY_SCRIPTED_ANIM | void PLAY_ENTITY_SCRIPTED_ANIM(Entity entity, Any block) | ours | Live 2026-12-14 on the own ped (and on copies since 2026-12-12): block is 0x200 bytes, dictionary joaat u32 at +8, clip joaat u32 at +12, 1.0f at +0x18 and +0x1C, duration in ms u32 at +0x28 (0xFFFFFFFF: until stopped, a one-shot then holds its last frame), flags u32 at +0x38 (0x4000 plays; 0x400 keeps it from playing). Always the whole body: no bit of +0x38 and no field 0x10..0x7C tried lets the ped walk meanwhile. Keep the block alive while it plays. |
 | C3D88B09FDB62E69 |  | slots `q` -> `q` |  | title+0x44c1670 |
 | E03ED5F3CF89BE78 |  | slots `q` -> `q` |  | title+0x44c1730 |
 | 9E6D7DBA958A3325 |  | slots `q` -> `q` |  | title+0x44c17f0 |
@@ -237,7 +237,7 @@
 | DCBB31CE88D92416 |  | slots `v i` -> `-` |  | title+0x44c3e50 |
 | A0B7BC9237C2D41B |  | slots `v i i f i i i` -> `-` |  | title+0x44c3eb0 |
 | 2DC73A2E11F7366D | STOP_ANIM_PLAYBACK | void STOP_ANIM_PLAYBACK(Entity p0, Any p1, bool p2) | db | title+0x44c4140 |
-| 2BF15FF56800C95E | STOP_ANIM_TASK | void STOP_ANIM_TASK(Entity p0, int p1, int p2, float p3) | db | title+0x44c41a0 |
+| 2BF15FF56800C95E | STOP_ANIM_TASK | void STOP_ANIM_TASK(Entity entity, int dict, int clip, float blend) | ours | Live 2026-12-14: dict and clip as joaat of their names; ends a clip started with PLAY_ENTITY_SCRIPTED_ANIM on the own ped (blend 1.0 and 4.0 seen). |
 | C5915E096167EC72 |  | slots `v` -> `-` |  | title+0x44c4200 |
 | F7643302E64BE4F1 |  | slots `v i` -> `v` |  | title+0x44c4260 |
 | 6780E0C26C46C5C8 | TASK_ACHIEVE_HEADING | void TASK_ACHIEVE_HEADING(Entity p0, float p1, int p2) | db | title+0x44c42e0 |

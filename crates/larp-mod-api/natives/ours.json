@@ -812,6 +812,7 @@
   }
  ],
  "ENTITY": [
+  {"name": "IS_ENTITY_PLAYING_ANIM", "hash": "0x593b6eb7211b62a3", "return_type": "bool", "params": [{"type": "Entity", "name": "entity"}, {"type": "int", "name": "dict"}, {"type": "int", "name": "clip"}, {"type": "int", "name": "p3"}], "comment": "Live 2026-12-14: dict and clip as joaat of their names, p3 1; true while a clip started with PLAY_ENTITY_SCRIPTED_ANIM plays, false once it ended or was stopped.", "refines": true, "tested": true},
   {"name": "GET_ENTITY_MODEL", "hash": "0x6def2c9a2589560c", "return_type": "Any", "params": [{"type": "Entity", "name": "entity"}], "comment": "Static only, title+0x3C0A460. Whole model word. Zero is unresolved.", "refines": true, "tested": false},
   {"name": "GET_ENTITY_ATTACHED_TO", "hash": "0x75a99b7ea928ec77", "return_type": "Entity", "params": [{"type": "Entity", "name": "entity"}], "comment": "Static only, title+0x3C09A90. Direct parent, not ownership.", "refines": true, "tested": false},
   {
@@ -1121,6 +1122,8 @@
   }
  ],
  "TASK": [
+  {"name": "PLAY_ENTITY_SCRIPTED_ANIM", "hash": "0xb818030e885e113a", "return_type": "void", "params": [{"type": "Entity", "name": "entity"}, {"type": "Any", "name": "block"}], "comment": "Live 2026-12-14 on the own ped (and on copies since 2026-12-12): block is 0x200 bytes, dictionary joaat u32 at +8, clip joaat u32 at +12, 1.0f at +0x18 and +0x1C, duration in ms u32 at +0x28 (0xFFFFFFFF: until stopped, a one-shot then holds its last frame), flags u32 at +0x38 (0x4000 plays; 0x400 keeps it from playing). Always the whole body: no bit of +0x38 and no field 0x10..0x7C tried lets the ped walk meanwhile. Keep the block alive while it plays.", "refines": true, "tested": true},
+  {"name": "STOP_ANIM_TASK", "hash": "0x2bf15ff56800c95e", "return_type": "void", "params": [{"type": "Entity", "name": "entity"}, {"type": "int", "name": "dict"}, {"type": "int", "name": "clip"}, {"type": "float", "name": "blend"}], "comment": "Live 2026-12-14: dict and clip as joaat of their names; ends a clip started with PLAY_ENTITY_SCRIPTED_ANIM on the own ped (blend 1.0 and 4.0 seen).", "refines": true, "tested": true},
   {"name": "_GET_ITEM_INTERACTION_ENTITY_FROM_PED", "hash": "0x58eb2497fa5feff1", "return_type": "Entity", "params": [{"type": "Ped", "name": "ped"}, {"type": "int", "name": "selector"}], "comment": "Static only, title+0x44BEEB0. Use selector zero only.", "refines": true, "tested": false},
   {
    "name": "TASK_GO_STRAIGHT_TO_COORD",
@@ -2494,6 +2497,10 @@
    "refines": true,
    "comment": "Live 2026-12-08: rotation is in radians (x pitch, z heading; forward = (-sin z, cos z))."
   }
+ ],
+ "STREAMING": [
+  {"name": "REQUEST_ANIM_DICT", "hash": "0xcde06b4b579d5d52", "return_type": "void", "params": [{"type": "int", "name": "dict"}], "comment": "Live 2026-12-14: dict is joaat of the lowercase dictionary name (ambient@iteminteraction@cellphone@lh@portrait@hud = 0x44450408), not a string.", "refines": true, "tested": true},
+  {"name": "HAS_ANIM_DICT_LOADED", "hash": "0xff64bf35d8009017", "return_type": "bool", "params": [{"type": "int", "name": "dict"}], "comment": "Live 2026-12-14: dict as joaat of its name; true a frame or two after REQUEST_ANIM_DICT for the dictionaries tried.", "refines": true, "tested": true}
  ],
  "PLAYER": [
   {

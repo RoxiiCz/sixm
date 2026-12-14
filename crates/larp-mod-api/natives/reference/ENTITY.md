@@ -220,7 +220,7 @@
 | 7B9BA9DBEBFE7717 | IS_ENTITY_OCCLUDED | bool IS_ENTITY_OCCLUDED(Entity p0) | db | title+0x3c0e260 |
 | 272487E09EC3EA2A | IS_ENTITY_ON_SCREEN | bool IS_ENTITY_ON_SCREEN(Entity p0) | db | title+0x3c0e320 |
 | 4B42F2AA7A8534F5 | _IS_ENTITY_ON_TRAIN_TRACK | bool _IS_ENTITY_ON_TRAIN_TRACK(Entity p0) | db | title+0x3c0e380 |
-| 593B6EB7211B62A3 | IS_ENTITY_PLAYING_ANIM | bool IS_ENTITY_PLAYING_ANIM(Entity p0, int p1, int p2, int p3) | db | title+0x3c0e3e0 |
+| 593B6EB7211B62A3 | IS_ENTITY_PLAYING_ANIM | bool IS_ENTITY_PLAYING_ANIM(Entity entity, int dict, int clip, int p3) | ours | Live 2026-12-14: dict and clip as joaat of their names, p3 1; true while a clip started with PLAY_ENTITY_SCRIPTED_ANIM plays, false once it ended or was stopped. |
 | 5F09479E79B97520 | IS_ENTITY_STATIC | bool IS_ENTITY_STATIC(Entity p0) | db | title+0x3c0e4c0 |
 | 633C38B091D470EE |  | slots `v` -> `q` |  | title+0x3c0e540 |
 | B3C37BDC65DCFB59 | IS_ENTITY_TOUCHING_ENTITY | bool IS_ENTITY_TOUCHING_ENTITY(Entity p0, Entity p1) | db | title+0x3c0e5a0 |

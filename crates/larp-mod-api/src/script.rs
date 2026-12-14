@@ -1140,9 +1140,9 @@ pub mod entity {
     pub fn is_entity_on_screen(m: &Mod, p0: Guid) -> Option<bool> {
         m.call(crate::natives::entity::IS_ENTITY_ON_SCREEN, &Args::new().guid(p0)).map(|r| r.bool())
     }
-    /// `bool IS_ENTITY_PLAYING_ANIM(Entity p0, int p1, int p2, int p3)`
-    pub fn is_entity_playing_anim(m: &Mod, p0: Guid, p1: i32, p2: i32, p3: i32) -> Option<bool> {
-        m.call(crate::natives::entity::IS_ENTITY_PLAYING_ANIM, &Args::new().guid(p0).int(p1).int(p2).int(p3)).map(|r| r.bool())
+    /// `bool IS_ENTITY_PLAYING_ANIM(Entity entity, int dict, int clip, int p3)`
+    pub fn is_entity_playing_anim(m: &Mod, entity: Guid, dict: i32, clip: i32, p3: i32) -> Option<bool> {
+        m.call(crate::natives::entity::IS_ENTITY_PLAYING_ANIM, &Args::new().guid(entity).int(dict).int(clip).int(p3)).map(|r| r.bool())
     }
     /// `bool IS_ENTITY_STATIC(Entity p0)`
     pub fn is_entity_static(m: &Mod, p0: Guid) -> Option<bool> {
@@ -5581,9 +5581,9 @@ pub mod streaming {
     pub fn does_anim_dict_exist(m: &Mod, p0: i32) -> Option<bool> {
         m.call(crate::natives::streaming::DOES_ANIM_DICT_EXIST, &Args::new().int(p0)).map(|r| r.bool())
     }
-    /// `bool HAS_ANIM_DICT_LOADED(int p0)`
-    pub fn has_anim_dict_loaded(m: &Mod, p0: i32) -> Option<bool> {
-        m.call(crate::natives::streaming::HAS_ANIM_DICT_LOADED, &Args::new().int(p0)).map(|r| r.bool())
+    /// `bool HAS_ANIM_DICT_LOADED(int dict)`
+    pub fn has_anim_dict_loaded(m: &Mod, dict: i32) -> Option<bool> {
+        m.call(crate::natives::streaming::HAS_ANIM_DICT_LOADED, &Args::new().int(dict)).map(|r| r.bool())
     }
     /// `bool HAS_CLIP_SET_LOADED(int p0)`
     pub fn has_clip_set_loaded(m: &Mod, p0: i32) -> Option<bool> {
@@ -5661,9 +5661,9 @@ pub mod streaming {
     pub fn request_additional_collision_at_coord(m: &Mod, p0: Vector3) -> Option<()> {
         m.call(crate::natives::streaming::REQUEST_ADDITIONAL_COLLISION_AT_COORD, &Args::new().vector(p0)).map(|_| ())
     }
-    /// `void REQUEST_ANIM_DICT(int p0)`
-    pub fn request_anim_dict(m: &Mod, p0: i32) -> Option<()> {
-        m.call(crate::natives::streaming::REQUEST_ANIM_DICT, &Args::new().int(p0)).map(|_| ())
+    /// `void REQUEST_ANIM_DICT(int dict)`
+    pub fn request_anim_dict(m: &Mod, dict: i32) -> Option<()> {
+        m.call(crate::natives::streaming::REQUEST_ANIM_DICT, &Args::new().int(dict)).map(|_| ())
     }
     /// `void REQUEST_CLIP_SET(int p0)`
     pub fn request_clip_set(m: &Mod, p0: i32) -> Option<()> {
@@ -5910,9 +5910,9 @@ pub mod task {
     pub fn ped_has_use_scenario_task(m: &Mod, p0: Guid) -> Option<bool> {
         m.call(crate::natives::task::PED_HAS_USE_SCENARIO_TASK, &Args::new().guid(p0)).map(|r| r.bool())
     }
-    /// `void PLAY_ENTITY_SCRIPTED_ANIM(Entity p0, Any p1)`
-    pub fn play_entity_scripted_anim(m: &Mod, p0: Guid, p1: u64) -> Option<()> {
-        m.call(crate::natives::task::PLAY_ENTITY_SCRIPTED_ANIM, &Args::new().guid(p0).u64(p1)).map(|_| ())
+    /// `void PLAY_ENTITY_SCRIPTED_ANIM(Entity entity, Any block)`
+    pub fn play_entity_scripted_anim(m: &Mod, entity: Guid, block: u64) -> Option<()> {
+        m.call(crate::natives::task::PLAY_ENTITY_SCRIPTED_ANIM, &Args::new().guid(entity).u64(block)).map(|_| ())
     }
     /// `void REMOVE_COVER_POINT(int p0)`
     pub fn remove_cover_point(m: &Mod, p0: i32) -> Option<()> {
@@ -5962,9 +5962,9 @@ pub mod task {
     pub fn stop_anim_playback(m: &Mod, p0: Guid, p1: u64, p2: bool) -> Option<()> {
         m.call(crate::natives::task::STOP_ANIM_PLAYBACK, &Args::new().guid(p0).u64(p1).bool(p2)).map(|_| ())
     }
-    /// `void STOP_ANIM_TASK(Entity p0, int p1, int p2, float p3)`
-    pub fn stop_anim_task(m: &Mod, p0: Guid, p1: i32, p2: i32, p3: f32) -> Option<()> {
-        m.call(crate::natives::task::STOP_ANIM_TASK, &Args::new().guid(p0).int(p1).int(p2).float(p3)).map(|_| ())
+    /// `void STOP_ANIM_TASK(Entity entity, int dict, int clip, float blend)`
+    pub fn stop_anim_task(m: &Mod, entity: Guid, dict: i32, clip: i32, blend: f32) -> Option<()> {
+        m.call(crate::natives::task::STOP_ANIM_TASK, &Args::new().guid(entity).int(dict).int(clip).float(blend)).map(|_| ())
     }
     /// `void TASK_ACHIEVE_HEADING(Entity p0, float p1, int p2)`
     pub fn task_achieve_heading(m: &Mod, p0: Guid, p1: f32, p2: i32) -> Option<()> {
