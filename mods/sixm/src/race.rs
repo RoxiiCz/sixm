@@ -1108,9 +1108,15 @@ mod tests {
         by.insert("bus".to_owned(), vec![m(2.0, "after", "Stop")]);
         // In resource-name order, each resource's own order kept.
         let all = merged(&by);
-        assert_eq!(all.iter().map(|w| w.label.as_str()).collect::<Vec<_>>(), ["Stop", "Pickup"]);
+        assert_eq!(
+            all.iter().map(|w| w.label.as_str()).collect::<Vec<_>>(),
+            ["Stop", "Pickup"]
+        );
         // Never more than the game is given.
-        by.insert("a-lot".to_owned(), (0..30).map(|i| m(i as f32, "after", "Many")).collect());
+        by.insert(
+            "a-lot".to_owned(),
+            (0..30).map(|i| m(i as f32, "after", "Many")).collect(),
+        );
         let all = merged(&by);
         assert_eq!(all.len(), MAX_MARKS);
         assert!(all.iter().all(|w| w.label == "Many"));
