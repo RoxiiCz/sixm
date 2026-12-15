@@ -309,6 +309,83 @@ fn chat_keeps_user_commands_server_messages_and_fallback() {
 }
 
 #[test]
+fn chat_shows_player_ids_by_names_only_when_the_setting_is_on() {
+    let lines = |h: &Harness| -> Vec<String> {
+        // The page is sent at most every 0.2 s.
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        h.tick("");
+        let last = h.last();
+        let rows = last["lines"].as_array().unwrap();
+        rows.iter()
+            .map(|row| {
+                row.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|p| p["text"].as_str().unwrap())
+                    .collect()
+            })
+            .collect()
+    };
+    let chat = |ids: Option<Rc<Cell<bool>>>| {
+        let h = Harness::new(true);
+        if let Some(ids) = ids {
+            h.vm.function("chat", "show_ids", move |_, (): ()| Ok(ids.get()))
+                .unwrap();
+        }
+        h.vm.function("", "me", |lua, (): ()| {
+            lua.to_value(&json!({"id": 5, "name": "Ann"}))
+        })
+        .unwrap();
+        h.vm.load("client.luau", CHAT).unwrap();
+        for m in [
+            json!({"kind": "say", "author": "Ann", "author_id": 5, "color": [1, 2, 3], "text": "hello"}),
+            json!({"kind": "near", "author": "Bo", "author_id": 7, "text": "hi"}),
+            json!({"kind": "me", "author": "Bo", "author_id": 7, "text": "waves"}),
+            json!({"kind": "whisper", "author": "Ann", "author_id": 5, "to": 7, "to_name": "Bo", "text": "psst"}),
+            json!({"kind": "whisper", "author": "Bo", "author_id": 7, "to": 5, "to_name": "Ann", "text": "yes?"}),
+            json!({"kind": "server", "author": "server", "author_id": 0, "text": "restart soon"}),
+            // Another resource's line, with no player.
+            json!({"kind": "say", "author": "Bot", "text": "beep"}),
+        ] {
+            assert!(h.vm.fire("chat:add", &[m]).is_empty());
+        }
+        // Open, the box shows more lines than closed.
+        h.tick("t");
+        h
+    };
+    let plain = [
+        "Ann: hello",
+        "(near) Bo: hi",
+        "* Bo waves",
+        "(to Bo) psst",
+        "(from Bo) yes?",
+        "server: restart soon",
+        "Bot: beep",
+    ];
+    // A game without the setting shows names only.
+    assert_eq!(lines(&chat(None)), plain);
+    let ids = Rc::new(Cell::new(false));
+    let h = chat(Some(ids.clone()));
+    assert_eq!(lines(&h), plain, "off at first");
+    // Turned on, the lines already there show the IDs too.
+    ids.set(true);
+    assert_eq!(
+        lines(&h),
+        [
+            "Ann #5: hello",
+            "(near) Bo #7: hi",
+            "* Bo #7 waves",
+            "(to Bo #7) psst",
+            "(from Bo #7) yes?",
+            "server: restart soon",
+            "Bot: beep",
+        ]
+    );
+    ids.set(false);
+    assert_eq!(lines(&h), plain);
+}
+
+#[test]
 fn car_registration_does_not_claim_client_creation_or_remove_the_previous_car_on_failure() {
     let vm = Vm::new("car-test", Limits::SERVER, |_| {}).unwrap();
     let now = Rc::new(Cell::new(5.0_f64));

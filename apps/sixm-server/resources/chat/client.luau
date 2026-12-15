@@ -13,6 +13,8 @@ end
 -- lines show for FADE seconds. Text goes to the server as `chat:message`;
 -- a line starting with / runs a command (execute): this resource's own
 -- (/clear, /help), else the server's (/me, /l, /w, /r, /players...).
+-- With Settings > Players > Show player IDs in chat, names show their
+-- player's ID (`Ann #5: hello`), on lines already there too.
 
 local COLUMNS = 64
 local KEEP = 200 -- lines kept to scroll back through
@@ -21,7 +23,8 @@ local FADE = 12 -- seconds a new line stays while the box is closed
 local MAX_INPUT = 200
 local RECALL = 50
 
-type Piece = { text: string, color: any }
+-- `with_id`: the text with the player's ID by their name, where it has one.
+type Piece = { text: string, color: any, with_id: string? }
 type Line = { at: number, pieces: { Piece } }
 
 local lines: { Line } = {}
@@ -57,6 +60,35 @@ local function system(text: string, color: any?)
 	push({ { text = text, color = color or "dim" } })
 end
 
+-- Whether names show their player's ID (the settings). Asked each time the
+-- box is drawn, so a change shows at once; a game that can't say has none.
+local function show_ids(): boolean
+	return type(chat) == "table" and type(chat.show_ids) == "function" and chat.show_ids() == true
+end
+
+-- `name` with player `id`'s ID by it, as "Ann #5"; nil if `id` is no player's.
+local function tagged(name: string, id: any): string?
+	if type(id) ~= "number" or id < 1 or id % 1 ~= 0 or name == "#" .. id then
+		return nil
+	end
+	return name .. " #" .. id
+end
+
+-- A piece showing `name` (player `id`'s) between `before` and `after`.
+local function named(before: string, name: string, id: any, after: string, color: any): Piece
+	local tag = tagged(name, id)
+	return { text = before .. name .. after, color = color, with_id = tag and (before .. tag .. after) }
+end
+
+-- A line's pieces as shown: with IDs by names when `ids`.
+local function as_shown(pieces: { Piece }, ids: boolean): { Piece }
+	local out = {}
+	for _, p in pieces do
+		table.insert(out, { text = if ids and p.with_id then p.with_id else p.text, color = p.color })
+	end
+	return out
+end
+
 local function add(m)
 	if type(m) ~= "table" or type(m.text) ~= "string" then
 		return
@@ -65,17 +97,17 @@ local function add(m)
 	local c = m.color or "accent"
 	local kind = m.kind
 	if kind == "say" then
-		push({ { text = who .. ": ", color = c }, { text = m.text, color = "text" } })
+		push({ named("", who, m.author_id, ": ", c), { text = m.text, color = "text" } })
 	elseif kind == "near" then
-		push({ { text = "(near) ", color = "dim" }, { text = who .. ": ", color = c }, { text = m.text, color = "text" } })
+		push({ { text = "(near) ", color = "dim" }, named("", who, m.author_id, ": ", c), { text = m.text, color = "text" } })
 	elseif kind == "me" then
-		push({ { text = "* " .. who .. " " .. m.text, color = c } })
+		push({ named("* ", who, m.author_id, " " .. m.text, c) })
 	elseif kind == "whisper" then
 		local mine = me()
 		if mine and m.author_id == mine.id then
-			push({ { text = "(to " .. tostring(m.to_name or "?") .. ") " .. m.text, color = "accent" } })
+			push({ named("(to ", tostring(m.to_name or "?"), m.to, ") " .. m.text, "accent") })
 		else
-			push({ { text = "(from " .. who .. ") " .. m.text, color = "accent" } })
+			push({ named("(from ", who, m.author_id, ") " .. m.text, "accent") })
 		end
 	elseif kind == "server" then
 		push({ { text = "server: " .. m.text, color = "warn" } })
@@ -544,9 +576,10 @@ end
 local function draw()
 	local t = now()
 	local all = {}
+	local ids = show_ids()
 	for _, l in lines do
 		if open or t - l.at < FADE then
-			for _, r in rows(l.pieces, COLUMNS) do
+			for _, r in rows(as_shown(l.pieces, ids), COLUMNS) do
 				table.insert(all, r)
 			end
 		end
@@ -608,11 +641,12 @@ local function draw_web()
     local view = {}
     local interactive = open and web
     local max = interactive and ROWS_OPEN or ROWS_CLOSED
+    local ids = show_ids()
     for i = #lines, 1, -1 do
         if #view >= max then break end
-        if interactive or t - lines[i].at < FADE then table.insert(view, 1, lines[i].pieces) end
+        if interactive or t - lines[i].at < FADE then table.insert(view, 1, as_shown(lines[i].pieces, ids)) end
     end
-    local key = tostring(serial) .. ":" .. tostring(#view) .. ":" .. tostring(interactive)
+    local key = tostring(serial) .. ":" .. tostring(#view) .. ":" .. tostring(interactive) .. ":" .. tostring(ids)
     if key == last_web then return end
     local history, commands = {}, {}
     if interactive then

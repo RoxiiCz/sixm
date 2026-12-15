@@ -147,6 +147,9 @@ pub struct View {
     /// Voice frames heard and not yet taken ([`Client::take_voice`]), oldest
     /// first: who, their count, the codec's bytes, when it came.
     pub voice: std::collections::VecDeque<(u32, u32, std::sync::Arc<[u8]>, Instant)>,
+    /// Last twelve accepted packets (at most 13,200 payload bytes per
+    /// active body). View snapshots share each queue until the next arrival.
+    pub pose_windows: HashMap<(bool,u32), std::sync::Arc<std::collections::VecDeque<(u32,std::sync::Arc<[u8]>,Instant)>>>,
     /// Each player's latest body pose: its count, its bytes, when it came.
     pub poses: HashMap<u32, (u32, std::sync::Arc<[u8]>, Instant)>,
     /// What each player wears (clothing items' hashes).
@@ -218,6 +221,7 @@ impl View {
         self.states.remove(&id);
         self.history.remove(&id);
         self.poses.remove(&id);
+        self.pose_windows.remove(&(false,id));
         self.player_radios.remove(&id);
         self.looks.remove(&id);
         self.look_variants.remove(&id);
@@ -233,9 +237,19 @@ impl View {
         while self.voice.len() > 512 { self.voice.pop_front(); }
     }
 
+    fn save_pose(&mut self, npc: bool, id: u32, seq: u32, bytes: std::sync::Arc<[u8]>) {
+        if bytes.len() > crate::proto::MAX_POSE { return }
+        let packet = (seq, bytes, Instant::now());
+        let q = std::sync::Arc::make_mut(self.pose_windows.entry((npc,id)).or_default());
+        if q.len() == 12 { q.pop_front(); }
+        q.push_back(packet.clone());
+        let latest = if npc { &mut self.object_poses } else { &mut self.poses };
+        latest.insert(id, packet);
+    }
+
     fn heard_pose(&mut self, id: u32, seq: u32, bytes: &[u8]) {
         if self.players.contains_key(&id) && self.poses.get(&id).is_none_or(|p| in_order(p.0, seq, p.2)) {
-            self.poses.insert(id, (seq, bytes.into(), Instant::now()));
+            self.save_pose(false,id,seq,bytes.into());
         }
     }
 
@@ -284,8 +298,9 @@ impl View {
     /// ownership period its own radio sequence.
     fn heard_object_owner(&mut self, id: u32, owner: u32, epoch: u32) {
         let Some(o) = self.objects.get(&id) else { return };
-        if o.owner != owner {
+        if (o.owner,o.owner_epoch) != (owner,epoch) {
             self.object_poses.remove(&id);
+            self.pose_windows.remove(&(true,id));
         }
         if (o.owner, o.owner_epoch) != (owner, epoch) {
             self.object_radios.remove(&id);
@@ -850,6 +865,7 @@ async fn run(
             v.vehicle_looks = vehicle_looks.unwrap_or(false);
             v.objects = objects.iter().map(|o| (o.id, o.clone())).collect();
             v.object_poses.clear();
+            v.pose_windows.retain(|(npc,_),_| !*npc);
             v.player_radios.clear();
             v.object_radios.clear();
             drop(v);
@@ -1034,6 +1050,7 @@ async fn run(
                     v.objects.remove(&object);
                     v.object_states.remove(&object);
                     v.object_poses.remove(&object);
+                    v.pose_windows.remove(&(true,object));
                     v.object_radios.remove(&object);
                     v.object_history.remove(&object);
                     v.object_handoff.remove(&object);
@@ -1066,7 +1083,7 @@ async fn run(
                         let known = v.objects.get(&id).is_some_and(|o| o.kind == ObjectKind::Ped);
                         let newer = v.object_poses.get(&id).is_none_or(|p| in_order(p.0, seq, p.2));
                         if known && newer {
-                            v.object_poses.insert(id, (seq, pose.into(), Instant::now()));
+                            v.save_pose(true,id,seq,pose.into());
                         }
                     }
                 }
@@ -1153,6 +1170,9 @@ mod order_tests {
         v.heard_pose(id, 80, &[1]);
         assert_eq!(v.history[&id].len(), 1);
         assert_eq!(v.poses[&id].0, 80);
+        for seq in 81..101 { v.heard_pose(id,seq,&[1]); }
+        let q = &v.pose_windows[&(false,id)];
+        assert_eq!((q.len(), q[0].0, q[11].0), (12,89,100));
         v.clear_peer_samples(id);
         assert!(!v.poses.contains_key(&id) && !v.states.contains_key(&id) && !v.history.contains_key(&id));
         v.heard_pose(id, 1, &[2]);
@@ -1257,6 +1277,10 @@ mod order_tests {
         // ...taken once it has been quiet for a second.
         let quiet = Instant::now() - Duration::from_millis(1100);
         assert!(in_order(1665, 1, quiet));
+        // New timing rides in pose bytes, never a half-range jump in the serial.
+        assert!(!in_order(80,3_633_266_791,fresh));
+        assert!(in_order(80,81,fresh));
+        assert!(in_order(3_633_266_791,1,quiet));
     }
 
     #[test]

@@ -28,6 +28,7 @@ use larp_mod_api::{Args, Guid, Mod, Vector3, game, natives as n};
 use larp_net::{Client, EntityRef, Event, Impact, View, World};
 
 use crate::{puppets, world};
+#[path = "fight_kind.rs"] mod fight_kind;
 
 #[path="fight_fall.rs"]
 pub(crate) mod fall;
@@ -149,7 +150,7 @@ static COMBAT: Mutex<Combat> = Mutex::new(Combat {
     damage_taken: 0,
     deaths: 0,
     kills: 0,
-    swing_edge: SwingEdge { active: false, pending: None, received: None, held: false },
+    swing_edge: SwingEdge { raw: false, active: false, pending: None, received: None, held: false },
     swings_thrown: 0,
     serial: 0,
     body: None,
@@ -422,6 +423,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) -> Option<Guid> {
 /// player whose puppet it is aimed at.
 #[derive(Default)]
 struct SwingEdge {
+    raw: bool,
     active: bool,
     pending: Option<Instant>,
     received: Option<(Guid, Instant)>,
@@ -541,7 +543,8 @@ pub fn action(m: &Mod, client: &Client, observed: Option<Guid>, aimed: &mut Opti
         puppets::local_changed();
         c = combat();
     }
-    if active && !c.swing_edge.active { c.serial = c.serial.wrapping_add(1); }
+    if active && !c.swing_edge.raw { c.serial = c.serial.wrapping_add(1); }
+    c.swing_edge.raw = active;
     let action = active.then_some(c.serial);
     if c.dead.is_some() {
         c.swing_edge = SwingEdge::default();
@@ -552,6 +555,7 @@ pub fn action(m: &Mod, client: &Client, observed: Option<Guid>, aimed: &mut Opti
     let resolve = active && (!c.swing_edge.active || c.swing_edge.pending.is_some());
     drop(c);
     *aimed = active.then(|| world::melee_target(m, player)).flatten();
+    let kind = if active { fight_kind::attack(player) } else { None };
     let target = if resolve { (*aimed).and_then(puppets::player_of) } else { None };
     let mut c = combat();
     if c.dead.is_some() || c.body != observed || c.serial != serial { return None; }
@@ -559,6 +563,14 @@ pub fn action(m: &Mod, client: &Client, observed: Option<Guid>, aimed: &mut Opti
     if c.swing_edge.received.is_some_and(|(body, _)| body != player) {
         c.swing_edge.received = None;
     }
+    // Only filter the visual event. Contact serial, aim and damage stay unchanged.
+    if kind == Some(false) {
+        c.swing_edge.active = false;
+        c.swing_edge.pending = None;
+        c.swing_edge.held = false;
+        return action;
+    }
+    if kind == Some(true) { c.swing_edge.received = None; }
     let Some(target) = c.swing_edge.sample(Instant::now(), active, target) else { return action };
     c.swings_thrown += 1;
     drop(c);

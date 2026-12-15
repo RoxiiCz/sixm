@@ -112,6 +112,7 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` a
 | `ui.show` | `surface, columns, rows` | Boolean success. HUD unavailable while console open. Invalid surface raises. | `ui.show("left", 20, {{spans={{0,"Hi"}}}})` |
 | `ui.hide` | `surface` | Void. Only clears a panel still owned by this resource. | `ui.hide("left")` |
 | `ui.game_notice` | `kind, title, line?, seconds?` | The game's own notice: `big` (the headline in the middle, `line` under it), `toast` (a line on the right), `tip` (a box on the left), `card` (top right, `line` under the title) or `banner`. Posted next frame, in place of this resource's last one of that kind; up to 200 bytes a field, 30 s. True when this build has them; false means use `ui.notify`. An unknown kind raises. | `ui.game_notice("big", "GO!", "airport")` |
+| `map.marks` | `list` or nil | Client. This resource's marks on the map, as `race.marks` takes them: up to 20 `{x,y,z,kind,label?}`; kind `next` or `finish` (each such mark, from any resource, gets its own checkpoint beam with its blip), `after`, `grid`, `start` or `organizer` (blips); label up to 32 characters. Only this player sees them. Nil or an empty list takes them off; they go when the resource stops. All resources share the 20 the game is given, in resource-name order. Boolean: false if unsupported (show the place another way). | `map.marks({{x=1,y=2,z=3,kind="next",label="Pickup"}})` |
 | `ui.notify` | `text, ms?` | Void. First 300 characters, 500–15000 ms, default 4000. | `ui.notify("Ready", 2000)` |
 
 Surfaces: `left`/`menu` or `hud`/`right`. Width clamped to 4–120 columns. Up to 40 rows like `{band="title", spans={{0,"Score","good"}}}`. Bands: plain (default), title, selected, rule, head. First 32 spans per row: column 0–200, text up to 200 characters, optional colour (text, heading, dim, value, good, warn, accent, red or `{r,g,b}` with channels 0–255). Prefer ASCII for the fallback renderer.
@@ -141,7 +142,7 @@ Keys (case-insensitive): ASCII letters and digits, f1–f12, enter/return, escap
 
 ### Resource-specific bindings
 
-The first six functions below are limited to the named resources. The rest require a declared page. A Windows client needs the browser helper and WebView2 to display it. Page requests expire after 15 seconds. Use JSON up to 32 KiB, depth at most 32 and up to 8192 nodes. Invalid messages may raise before sending.
+The functions down to `race.world` are limited to the named resources. The rest require a declared page. A Windows client needs the browser helper and WebView2 to display it. Page requests expire after 15 seconds. Use JSON up to 32 KiB, depth at most 32 and up to 8192 nodes. Invalid messages may raise before sending.
 
 | Function | Arguments | Result and limits | Example |
 |---|---|---|---|
@@ -149,6 +150,7 @@ The first six functions below are limited to the named resources. The rest requi
 | `voice.settings` | none | Void. Windows `voice` only; opens settings. | `voice.settings()` |
 | `voice.mutes` | none | Windows `roster` only. Sorted muted ID list, nil without voice. | `voice.mutes()` |
 | `voice.mute` | `id, muted` | Windows `roster` only. Boolean success; requires voice and a player in view. Session only. | `voice.mute(id, true)` |
+| `chat.show_ids` | none | Only `chat`. Boolean: the player ticked Settings > Players > Show player IDs in chat. Read it each draw; older games lack it. | `chat.show_ids()` |
 | `playerblips.enable` | `on` | Only `playerblips`. Boolean success; false if unsupported. Nearby players as a group, not custom coordinates. | `playerblips.enable(true)` |
 | `race.marks` | `list` | Only `race`. Replaces its map markers with up to 20 `{x,y,z,kind,label?}`; kind `next` or `finish` (the one beam), `after`, `grid`, `start` or `organizer` (blips; `start` is a saved race's start, marked on the ground too; `organizer` is where a race organizer stands, the blip alone); label up to 32 characters. Boolean: false if unsupported. Bad entries raise. Removed when the resource stops. | `race.marks({{x=1,y=2,z=3,kind="next"}})` |
 | `race.seat` | `object` or nil | Only `race`. Puts the player in the driver's seat of that shared car once it is here (tried for 20 s) and starts its engine; once they have been in it, puts them back whenever they get out. Nil forgets it. True; a host with it draws only `next`/`finish` as beams. | `race.seat(102)` |

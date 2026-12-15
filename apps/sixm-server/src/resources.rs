@@ -578,6 +578,18 @@ impl Host {
     fn console(&mut self, line: &str) -> String {
         let (word, rest) = line.trim().split_once(' ').map_or((line.trim(), ""), |(w, r)| (w, r.trim()));
         match word {
+            "resources" if rest == "--json" => {
+                let resources: Vec<_> = self.found().into_iter().map(|(name, _)| {
+                    let r = self.running.get(&name);
+                    serde_json::json!({
+                        "name": name,
+                        "running": r.is_some(),
+                        "version": r.map_or("", |r| r.manifest.version.as_str()),
+                        "kib": r.map(|r| r.vm.memory() / 1024),
+                    })
+                }).collect();
+                serde_json::json!({"sixm_status": 1, "resources": resources}).to_string()
+            }
             "resources" => {
                 let found = self.found();
                 let lines: Vec<String> = found

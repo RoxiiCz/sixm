@@ -2,7 +2,7 @@
 -- /car [model] makes a shared car in front of the player; /dv removes it.
 -- The hub tracks inherited cars and replaces only empty ones.
 
-local WAIT = 3 -- seconds between a player's cars
+local WAIT = 3 -- seconds between a player's cars (admins don't wait)
 
 -- Models by name. Any other is given as its 64-bit hash in hex.
 local MODELS: { [string]: string } = {
@@ -19,7 +19,7 @@ register_command("car", function(src, args)
 	if src == 0 then
 		return print("/car is for players")
 	end
-	if last[src] and now() - last[src] < WAIT then
+	if last[src] and now() - last[src] < WAIT and not is_admin(src) then
 		return say(src, "wait a moment before another car")
 	end
 	local wanted = (args[1] or "tulip"):lower()

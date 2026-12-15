@@ -1181,6 +1181,7 @@ struct Puppet {
     hurt_by_vehicle: bool,
     /// When we last struck it: its reaction plays until IMPACT_HOLD after.
     reaction_level: Option<(Guid, bool)>,
+    hit_visual: Option<Instant>,
     struck_at: Option<Instant>,
     melee_reaction: bool,
     observed: bool,
@@ -1215,7 +1216,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { bullet_block: None, move_refused_at: None, seat_deferred: false, player_spawn: Default::default(), npc_spawn: Default::default(), model_swap: model_swap::ModelSwapTracker::new(), pending_swap: None, ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, lights: Default::default(), walk: Default::default(), health: 0, weapon: 0, armed_at: None, seated_check: None, copy_renewed: None, held_since: None, boat_freed: None, seat_fails: (None, 0), boat_born: None, road_born: None, road_woken: None, rotor_at: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_track: None, cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, ambient_wake_at: None, ambient_burst: None, yields: 0, air: crate::takeoff::PuppetAirState::new(), jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, local_frame: None, aim: None, fall: Default::default(), distant:true, action: None, firing: None, owner: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, reaction_level: None, struck_at: None, melee_reaction: false, observed: false, eligible_fall: false, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, friend_check: None, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, yaw_track: None, far_since: None, window: Default::default() }
+        Puppet { bullet_block: None, move_refused_at: None, seat_deferred: false, player_spawn: Default::default(), npc_spawn: Default::default(), model_swap: model_swap::ModelSwapTracker::new(), pending_swap: None, ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, lights: Default::default(), walk: Default::default(), health: 0, weapon: 0, armed_at: None, seated_check: None, copy_renewed: None, held_since: None, boat_freed: None, seat_fails: (None, 0), boat_born: None, road_born: None, road_woken: None, rotor_at: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_track: None, cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, ambient_wake_at: None, ambient_burst: None, yields: 0, air: crate::takeoff::PuppetAirState::new(), jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, local_frame: None, aim: None, fall: Default::default(), distant:true, action: None, firing: None, owner: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, reaction_level: None, hit_visual: None, struck_at: None, melee_reaction: false, observed: false, eligible_fall: false, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, friend_check: None, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, yaw_track: None, far_since: None, window: Default::default() }
     }
 }
 
@@ -1263,7 +1264,7 @@ pub fn local_changed() {
         p.hurt_by_vehicle = false;
         p.impact = None;
         p.fall = Default::default(); p.firing = None;
-        p.struck_at = None;
+        p.hit_visual = None; p.struck_at = None;
         if p.swing_queued.is_some_and(|q| !q.nobody && q.peer.is_none()) {
             p.cancel_swing();
         }
@@ -1291,7 +1292,7 @@ fn forget_pending(players: &mut BTreeMap<u32, Puppet>, id: u32) {
             p.cancel_swing();
             p.swung_at = None;
             p.fall = Default::default(); p.firing = None;
-            p.struck_at = None;
+            p.hit_visual = None; p.struck_at = None;
         } else if p.swing_queued.is_some_and(|q| q.peer == Some(id)) {
             p.cancel_swing();
         }
@@ -1506,6 +1507,8 @@ pub fn swing(m: &Mod, view: &View, player: u32, target: Option<u32>, at: Option<
     let now = Instant::now();
     let here = game::player_ped(m).and_then(|me| game::coords(m, me));
     let far = view.states.get(&player).is_some_and(|(s,_)| here.is_some_and(|h| h.distance(v3(s.pos)) > SHOWN));
+    let fitted = view.poses.get(&player).and_then(|(_,_,at)| pose_body(player,*at))
+        .filter(|&ped| crate::pose::fitting(m,view,player,ped));
     let mut all = puppets();
     if !all.on { return Err("retired"); }
     let p = all.by_player.entry(player).or_insert_with(Puppet::new);
@@ -1515,9 +1518,10 @@ pub fn swing(m: &Mod, view: &View, player: u32, target: Option<u32>, at: Option<
         return Err("retired");
     }
     let body = p.ped.guid();
-    let shown = body.is_some_and(|ped| crate::pose::posed(player, ped, None));
+    let shown = body.is_some() && body == fitted;
     p.swing_queued = Some(PendingSwing { probe: None, body, target: at, peer, at: now, tries: 0, shown, nobody: target.is_none() });
     if shown {
+        p.swing_queued = None;
         p.swings += 1;
         return Ok("bones");
     }
@@ -1539,7 +1543,7 @@ fn swung(p: &mut Puppet) {
 /// tasks the ped this tick.
 fn throw_queued(m: &Mod, p: &mut Puppet, ped: Guid, me: Option<Guid>) {
     let Some(mut q) = p.swing_queued else { return };
-    let Some(actor) = p.owner else { p.cancel_swing(); return };
+    if p.owner.is_none() { p.cancel_swing(); return }
     if !q.valid(ped, Instant::now()) {
         if q.shown { p.swing_queued = None } else { p.cancel_swing() }
         return;
@@ -1563,12 +1567,7 @@ fn throw_queued(m: &Mod, p: &mut Puppet, ped: Guid, me: Option<Guid>) {
         p.cancel_swing();
         return;
     }
-    if crate::pose::posed(actor, ped, None) {
-        if !q.shown { p.swings += 1; }
-        q.shown = true;
-        p.swing_queued = Some(q);
-        return;
-    }
+    // Current-view fitting was checked before removing this puppet from the map.
     p.swing_queued = Some(q);
     let Some(target) = current else { return };
     if !q.probe_due(Instant::now(), p.distant) { return; }
@@ -2151,6 +2150,44 @@ fn steady(kept: &mut Option<f64>, history: &VecDeque<(PlayerState, Instant)>, no
 
 const SLEW: f64 = 0.001;
 
+fn sample_body(view: &View, npc: bool, id: u32, history: &VecDeque<(PlayerState, Instant)>, now: Instant, lead: Duration, trim: f64) -> Option<PlayerState> {
+    let newest = &history.back()?.0;
+    if newest.vehicle!=0 || !view.pose_windows.get(&(npc,id)).and_then(|q|q.back())
+        .is_some_and(|p| crate::pose::playback::read(&p.1).is_some()) {
+        crate::pose::playback::reset(npc,id);
+        return sample_at(history,now,lead,trim);
+    }
+    let mut cut = None;
+    for i in (1..history.len()).rev() {
+        let (a,b) = (&history[i-1].0,&history[i].0);
+        if !same_motion(a,b) || (a.flags ^ b.flags) & (flags::DEAD | flags::RAGDOLL) != 0
+            || b.time < a.time || b.time.wrapping_sub(a.time) > 500
+            || (0..3).any(|k| (b.pos[k] - a.pos[k]).abs() > 6.0 && b.vehicle == 0) {
+            cut = Some(history[i].1);
+            break;
+        }
+    }
+    // Never let a pre-wrap or pre-reload clock into the median.
+    let recent;
+    let history = if let Some(start)=cut {
+        recent = history.iter().filter(|(_,t)|*t>=start).copied().collect::<VecDeque<_>>();
+        &recent
+    } else {history};
+    let offset = offset_of(history, now);
+    let cursor = crate::pose::playback::cursor(view,npc,id,now, -offset * 1000., newest.vehicle != 0, cut);
+    match cursor {
+        Some(ms) => {
+            // A discrete event must not rewind the body or fire again when
+            // the delayed cursor reaches this state.
+            let mut s=sample_at(history, now, Duration::ZERO, -offset - DELAY.as_secs_f64() - ms / 1000.)?;
+            s.flags=(s.flags & !flags::SHOOTING) | (newest.flags & flags::SHOOTING);
+            if newest.flags & flags::SHOOTING != 0 {s.aim=newest.aim; s.weapon=newest.weapon;}
+            Some(s)
+        },
+        None => sample_at(history, now, lead, trim),
+    }
+}
+
 fn sample_at(history: &VecDeque<(PlayerState, Instant)>, now: Instant, lead: Duration, trim: f64) -> Option<PlayerState> {
     let newest = history.back()?;
     let offset = offset_of(history, now) + trim;
@@ -2353,7 +2390,7 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
         let desired = motion_lead(rtt, driving, history);
         let compensation = puppets().by_player.get_mut(id)
             .map_or(desired, |p| steady_lead(&mut p.motion_lead, desired, now));
-        let Some(s) = sample_at(history, now, compensation, trim) else { continue };
+        let Some(s) = sample_body(view, false, *id, history, now, compensation, trim) else { continue };
         if driving {
             // The same measurement as a shared car's (vehtrace), for the car
             // a player's puppet drives here.
@@ -2382,7 +2419,13 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
         {
             hosts.push(Host { player: view.id.unwrap_or(0), vehicle: car, model, shared: false });
         }
+        let candidate = puppets().by_player.get(id).filter(|p| p.swing_queued.is_some() || p.swung_at.is_some()).and_then(|p|p.ped.guid());
+        let fitted = candidate.is_some_and(|ped|crate::pose::fitting(m,view,*id,ped));
         let mut p = puppets().by_player.remove(id).unwrap_or_else(Puppet::new);
+        if fitted {
+            if p.swing_queued.take().is_some() { p.swings += 1; }
+            p.swung_at = None;
+        }
         if !crate::story::free(m) {
             hosts.retain(|h| story_car(m,h.vehicle));
             if p.vehicle.guid().is_some_and(|g| !crate::direct_car::for_slot(g,VehicleKey::Player(*id)) || !story_car(m,g)) { p.vehicle = Slot::None; }
@@ -2484,12 +2527,12 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
                     throws.push((actor, *id));
                 }
                 p.struck_at = Some(now);
-                p.melee_reaction = true;
+                p.melee_reaction = true; p.hit_visual = p.struck_at;
             }
         }
         if before.is_some() && before != p.ped.guid() {
             p.fall = Default::default(); p.firing = None;
-            p.struck_at = None;
+            p.hit_visual = None; p.struck_at = None;
             p.swung_at = None;
         }
         puppets().by_player.insert(*id, p);
@@ -2725,7 +2768,7 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
         }
         let rtt = view.player_rtt.get(&o.owner).copied();
         let ahead = lead(rtt, history.back().is_some_and(|(s, _)| s.vehicle != 0));
-        let Some(s) = sample(history, now, ahead) else { continue };
+        let Some(s) = sample_body(view, true, *id, history, now, ahead, 0.0) else { continue };
         let model = if world::model_valid(m, o.model) { o.model } else { continue };
         let mut p = puppets().by_object.remove(id).unwrap_or_else(Puppet::new);
         let _damage = crate::damage::observe(p.vehicle.guid(), view, EntityRef::Object(*id), history);
@@ -2846,10 +2889,10 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool, on_foot
     let rise = stumble_edge(&mut p.reaction_level, ped, level, me, p.aim);
     if rise && !swinging && p.struck_at.is_none() && p.action.is_some() {
         p.struck_at = Some(Instant::now());
-        p.melee_reaction = true;
+        p.melee_reaction = true; p.hit_visual = p.struck_at;
     }
     let reacting = reaction(p, ped);
-    if !reacting { p.struck_at = None; }
+    finish_hit(p, reacting, Instant::now());
     if on_foot && !swinging && !reacting && p.fight_cleared_at.is_none_or(|at| at.elapsed() >= FIGHT_CLEAR_EVERY) && world::in_combat(m, ped) {
         world::end_tasks(m, ped);
         p.fight_cleared_at = Some(Instant::now());
@@ -3912,7 +3955,7 @@ fn try_foot_move(p: &mut Puppet, kind: FootMove, now: Instant, target: Vector3, 
 /// How long a copy shows a hit of ours by itself while its player sends their
 /// own movements: theirs to this hit are on their way, the newest ones still
 /// show them unhurt.
-const REACT_LOCAL: Duration = Duration::from_millis(450);
+const REACT_LOCAL: Duration = Duration::from_millis(160);
 
 fn stumble_edge(last: &mut Option<(Guid, bool)>, ped: Guid, level: Option<bool>,
                 me: Option<Guid>, aim: Option<(Guid, Guid)>) -> bool {
@@ -3958,13 +4001,39 @@ fn hold_reaction(theirs: bool, age: Duration) -> bool {
 }
 
 /// Whether player `id`'s copy is showing a hit of ours.
-pub(crate) fn shows_hit(id: u32) -> bool {
-    crate::combat::reactions() && puppets().by_player.get(&id).filter(|p| p.melee_reaction).and_then(|p| p.struck_at).is_some_and(|at| at.elapsed() < REACT_LOCAL)
+// Task ownership ends before the pose mix reaches full weight.
+fn finish_hit(p: &mut Puppet, reacting: bool, now: Instant) {
+    if !reacting { p.struck_at = None; }
+    if p.hit_visual.is_some_and(|at| blend_hit(now.saturating_duration_since(at)) >= 1.) {
+        p.hit_visual = None;
+    }
+}
+#[test]
+fn visual_outlives_task() {
+    let now = Instant::now();
+    let mut p = Puppet::new();
+    p.hit_visual = Some(now);
+    p.struck_at = Some(now);
+    finish_hit(&mut p, false, now + Duration::from_millis(200));
+    assert_eq!(p.struck_at,None);
+    assert_eq!(p.hit_visual,Some(now));
+    finish_hit(&mut p, false, now + Duration::from_millis(240));
+    assert_eq!(p.hit_visual,None);
+}
+fn blend_hit(age: Duration) -> f32 {
+    (age.saturating_sub(REACT_LOCAL).as_secs_f32() / 0.080).min(1.)
+}
+pub(crate) fn hit_weight(id: u32) -> f32 {
+    if !crate::combat::reactions() { return 1. }
+    puppets().by_player.get(&id).filter(|p| p.melee_reaction).and_then(|p| p.hit_visual).map_or(1., |at| blend_hit(at.elapsed()))
 }
 
 #[test]
 fn a_copy_shows_a_hit_until_its_player_can_have_answered_it() {
-    assert!(hold_reaction(true, Duration::from_millis(449)));
+    assert!(hold_reaction(true, Duration::from_millis(159)));
+    assert_eq!(blend_hit(REACT_LOCAL),0.);
+    assert_eq!(blend_hit(Duration::from_millis(200)),0.5);
+    assert_eq!(blend_hit(Duration::from_millis(240)),1.);
     assert!(!hold_reaction(true, REACT_LOCAL));
     assert!(hold_reaction(false, Duration::from_millis(1199)));
     assert!(!hold_reaction(false, IMPACT_HOLD));
@@ -5440,7 +5509,7 @@ fn struck(m: &Mod, p: &mut Puppet, ped: Guid, target: EntityRef) {
     p.impact = Some(impact);
     // Player melee reactions start only at a contact boundary, above.
     if kind != ImpactKind::Melee || !matches!(target, EntityRef::Player(_)) {
-        p.melee_reaction = false;
+        p.melee_reaction = false; p.hit_visual = None;
         p.struck_at = Some(Instant::now());
     }
     p.impacts += 1;

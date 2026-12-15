@@ -655,6 +655,12 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, line: &str) -> Opti
             "on" | "off" => show(&server.set_world(|w| w.ambient = rest == "on")),
             _ => "ambient on|off".into(),
         },
+        "players" if rest == "--json" => {
+            let players: Vec<_> = server.players().iter().map(|p| {
+                serde_json::json!({"id": p.id, "name": p.name, "key": p.short_key()})
+            }).collect();
+            serde_json::json!({"sixm_status": 1, "players": players}).to_string()
+        }
         "players" => {
             let p = server.players();
             let names: Vec<String> = p.iter().map(|p| format!("#{} {} ({})", p.id, p.name, p.short_key())).collect();

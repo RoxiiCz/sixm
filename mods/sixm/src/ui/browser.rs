@@ -112,6 +112,8 @@ pub enum Action {
     FluxerSignOut,
     /// Play under the Fluxer username.
     FluxerName,
+    /// Open SixM's community on Fluxer in the player's web browser.
+    FluxerCommunity,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -631,6 +633,11 @@ impl State {
                     .color(DIM),
                 );
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Join Us on Fluxer").clicked() {
+                    actions.push(Action::FluxerCommunity);
+                }
+            });
         });
     }
 
@@ -1129,6 +1136,75 @@ mod tests {
         assert_eq!(ago(120), "2 min ago");
         assert_eq!(ago(2 * 3600), "2 h ago");
         assert_eq!(ago(3 * 86_400), "3 days ago");
+    }
+
+    fn text_at(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == text => Some(t.pos + t.galley.size() / 2.0),
+            egui::Shape::Vec(v) => v.iter().find_map(|s| text_at(s, text)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn join_us_on_fluxer_sits_bottom_right_and_asks_for_the_community() {
+        let view = View {
+            servers: &[],
+            reading: false,
+            error: None,
+            note: None,
+            confirm: None,
+            joining: None,
+            naming: None,
+            name: "Ann",
+            version: larp_net::proto::VERSION,
+            now: 0,
+            menu_key: "F8",
+            console_key: "F9",
+            tab_buttons: "",
+            pad: Pad::default(),
+            fluxer: Fluxer::default(),
+        };
+        let (context, mut state, mut time) = (egui::Context::default(), State::default(), 1.0);
+        let mut frame = |events: Vec<egui::Event>| {
+            time += 0.05;
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1920.0, 1080.0),
+                )),
+                time: Some(time),
+                events,
+                focused: true,
+                ..Default::default()
+            };
+            let mut actions = Vec::new();
+            let mut output = context.clone().run_ui(raw, |ui| {
+                state.show(ui, &view, Path::new("."), &mut actions)
+            });
+            output.textures_delta.clear();
+            (actions, output)
+        };
+        frame(vec![]);
+        let (_, out) = frame(vec![]);
+        let at = out
+            .shapes
+            .iter()
+            .find_map(|s| text_at(&s.shape, "Join Us on Fluxer"))
+            .expect("the button is drawn");
+        // The panel is 1280 x 760 in the middle of the screen: its bottom
+        // right corner is at (1600, 920).
+        assert!(at.x > 1300.0 && at.x < 1600.0, "{at:?}");
+        assert!(at.y > 840.0 && at.y < 920.0, "{at:?}");
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(vec![egui::Event::PointerMoved(at)]);
+        frame(vec![press(true)]);
+        assert_eq!(frame(vec![press(false)]).0, [Action::FluxerCommunity]);
     }
 }
 

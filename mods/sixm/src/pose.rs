@@ -32,6 +32,7 @@ use larp_net::{Client, View};
 
 use crate::{pool, puppets};
 
+pub(crate) mod playback;
 const MAGIC: [u8; 4] = *b"SXR2";
 const MAX_SHARED: usize = 4095;
 type Local = ([f32; 4], [f32; 4]);
@@ -209,6 +210,7 @@ fn unpack(b: &[u8], shared: usize) -> Option<Pose> {
 /// move between.
 #[derive(Clone)]
 struct Target {
+    weight: f32,
     ped: Guid,
     // Last actual local bone assignment and its source packet. Each
     // continuous actor/body/rig shares one cell, never acquired blocking.
@@ -433,11 +435,19 @@ unsafe fn write(skeleton: usize, frame: usize, map: usize, target: &Target) {
         }
         let now = Instant::now();
         let t = target.progress(now);
+        let weight = target.weight;
+        if weight <= 0.0 { return }
         let mut assigned = false;
         for i in 0..shared {
             if target.bones.driven(i) { continue }
             let Some(q) = target.to.rotation(&target.from, i, t, now) else { continue };
             if let Some(slot) = slots(frame, map, i).0 {
+                let q = if weight < 1. {
+                    let game = slot.read_unaligned();
+                    let norm = game.iter().map(|x| x*x).sum::<f32>();
+                    if !(0.8..1.2).contains(&norm) { continue }
+                    blend_rotation(game,q,weight)
+                } else {q};
                 slot.write_unaligned(q);
                 assigned |= target.to.fresh_turn(i, t);
             }
@@ -445,6 +455,11 @@ unsafe fn write(skeleton: usize, frame: usize, map: usize, target: &Target) {
         for &(i, _) in &target.to.t {
             if target.bones.driven(i) { continue }
             if let (Some(v), Some(slot)) = (target.to.position(&target.from, i, t), slots(frame, map, i).1) {
+                let v: [f32;3] = if weight < 1. {
+                    let game = slot.read_unaligned();
+                    if !game[..3].iter().all(|x|x.is_finite()) { continue }
+                    std::array::from_fn(|k|game[k]+(v[k]-game[k])*weight)
+                } else {v};
                 slot.write_unaligned([v[0], v[1], v[2], 0.0]);
                 assigned |= t > 0.0;
             }
@@ -843,7 +858,8 @@ fn send_npcs(m: &Mod, client: &Client, view: &View, learning: &mut HashMap<usize
         entry.1.observe(locals, &reach);
         let bones = bones_of(print, entry.1.previous.len());
         if let Some(skeleton) = pool::with_skeleton(g, |s| s) { learning.insert(skeleton, bones.clone()); }
-        let packet = encode(model, print, &entry.1, &bones.worth_sending(), NPC_POSE_BYTES);
+        let mut packet = encode(model, print, &entry.1, &bones.worth_sending(), NPC_POSE_BYTES);
+        playback::stamp(&mut packet,crate::net::sample_clock());
         entry.2 = crate::net::rising_seq(entry.2);
         client.send_object_pose(id, entry.2, packet);
         s.sent += 1;
@@ -874,6 +890,7 @@ pub fn tick(m: &Mod, me: Guid, client: &Client, view: &View) {
             let bones = bones_of(print, motion.previous.len());
             let mut packet = encode(model, print, motion, &bones.worth_sending(), larp_net::MAX_POSE - (16 * crate::anim::MOST + 3));
             if let Some(skeleton) = pool::with_skeleton(me, |s| s) { learning.insert(skeleton, bones); }
+            playback::stamp(&mut packet, crate::net::sample_clock());
             if !clips.is_empty() {
                 packet.extend(crate::anim::encode(&clips));
             }
@@ -904,7 +921,8 @@ pub fn tick(m: &Mod, me: Guid, client: &Client, view: &View) {
         };
         let Some(ped) = ped else { continue };
         // The game plays the hit we gave it; its player's bones come after.
-        let reacting = !npc && puppets::shows_hit(id);
+        let handback = if npc { 1. } else { puppets::hit_weight(id) };
+        let reacting = handback == 0.;
         let Some(skeleton) = pool::with_skeleton(ped, |s| s) else { continue };
         let now = Instant::now();
         let Some((model, shared, print, body)) = unwire(bytes) else { continue };
@@ -921,8 +939,16 @@ pub fn tick(m: &Mod, me: Guid, client: &Client, view: &View) {
         }
         if !compatible { continue }
         let before = old.get(&skeleton).filter(|b| b.ped == ped && b.player == id && b.npc == npc && b.rig == rig && now.saturating_duration_since(b.at).as_millis() <= STALE_MS);
-        let target = match before {
-            Some(b) if b.seq == *seq => b.clone(),
+        if decoded.is_none() && unpack(body,shared).is_none() { continue }
+        if !playback::allowed(npc,id,*at){continue}
+        let before=before.filter(|b| playback::allowed(npc,id,b.at) && view.pose_windows.get(&(npc,id))
+            .is_none_or(|q|q.iter().any(|p|p.2==b.at)));
+        let mut target = if let Some((from,to,started,gap,source,weight))=playback::pair(view,npc,id,now,rig) {
+            Target { ped, applied: before.map(|b| b.applied.clone()).unwrap_or_default(), player:id,npc,rig,seq:*seq,from,to,at:source,started,gap,weight,bones:bones_of(print,shared) }
+        } else {
+            let before=before.filter(|b| playback::read(bytes).is_none() || b.at==*at);
+            match before {
+            Some(b) if b.seq == *seq => Target { weight: 1., ..b.clone() },
             _ => {
                 let Some(to) = decoded.or_else(|| unpack(body, shared)) else { continue };
                 let to = Arc::new(match before {
@@ -931,11 +957,12 @@ pub fn tick(m: &Mod, me: Guid, client: &Client, view: &View) {
                 });
                 let from = before.map_or_else(|| to.clone(), |b| b.displayed(now));
                 let gap = before.map_or(0.05, |b| at.saturating_duration_since(b.at).as_secs_f32().clamp(0.02, 0.15));
-                Target { ped, applied: before.map(|b| b.applied.clone()).unwrap_or_default(), player: id, npc, rig, seq: *seq, from, to, at: *at, started: now, gap, bones: bones_of(print, shared) }
+                Target { weight: 1., ped, applied: before.map(|b| b.applied.clone()).unwrap_or_default(), player: id, npc, rig, seq: *seq, from, to, at: *at, started: now, gap, bones: bones_of(print, shared) }
             }
-        };
-        if !npc { usable.push((id,ped,*at)); }
-        if !reacting { new.insert(skeleton, target); }
+        }};
+        if !npc && target.bones.known() && playback::usable(id,*at) { usable.push((id,ped,*at)); }
+        target.weight = target.weight.min(handback);
+        new.insert(skeleton, target);
     }
     if (sending || !new.is_empty() || !usable.is_empty()) && !hook() {
         if let Ok(mut s) = SENDS.lock() { s.clear(); }
@@ -950,12 +977,22 @@ pub fn tick(m: &Mod, me: Guid, client: &Client, view: &View) {
 /// The players whose own movements arrive.
 static SENDS: std::sync::Mutex<Vec<(u32,Guid,Instant)>> = std::sync::Mutex::new(Vec::new());
 
+// Events can arrive before pose::tick. Check this view, not the last render callback.
+pub(crate) fn fitting(m: &Mod, view: &View, id: u32, ped: Guid) -> bool {
+    let Some((_,bytes,at)) = view.poses.get(&id) else { return false };
+    if OFF.load(Ordering::Acquire) || !HOOKED.load(Ordering::Acquire)
+        || !playback::usable(id,*at) || at.elapsed().as_millis() > STALE_MS
+        || puppets::pose_body(id,*at) != Some(ped) { return false }
+    let Some((model,n,print,b)) = unwire(bytes) else { return false };
+    same_rig(m,ped,model,n,print) && bones_of(print,n).known() && (clip_pose(b,n).is_some() || unpack(b,n).is_some())
+}
 pub(crate) fn sends(id: u32, ped: Guid) -> bool {
     !OFF.load(Ordering::Acquire) && SENDS.lock().is_ok_and(|s| s.iter().any(|&(who,g,at)|
         who == id && g == ped && at.elapsed().as_millis() <= STALE_MS))
 }
 
 pub fn forget_player(id: u32) {
+    playback::reset(false,id);
     if let Ok(mut s) = SENDS.lock() { s.retain(|x| x.0 != id); }
     if let Ok(mut cache) = TARGETS.write() && let Some(targets) = cache.as_mut() {
         targets.retain(|_, t| t.npc || t.player != id);
@@ -1155,7 +1192,7 @@ mod tests {
     fn early_pose_arrival_blends_from_the_displayed_frame() {
         let now = Instant::now();
         let pose = |x| Arc::new(Pose { q: vec![Some(ID); 4], t: vec![(0, [x, 0., 0.])], age: Vec::new() });
-        let mut target = Target { ped: Guid::NONE, applied: Default::default(), player: 4, npc: false, rig: (1, 4, 2), seq: 2, started: now, at: now, from: pose(0.), to: pose(1.), gap: 0.1, bones: Arc::new(Bones::new(4)) };
+        let mut target = Target { weight: 1., ped: Guid::NONE, applied: Default::default(), player: 4, npc: false, rig: (1, 4, 2), seq: 2, started: now, at: now, from: pose(0.), to: pose(1.), gap: 0.1, bones: Arc::new(Bones::new(4)) };
         let mid = now + std::time::Duration::from_millis(25);
         target.from = target.displayed(mid);
         target.to = pose(2.);
@@ -1225,7 +1262,7 @@ mod tests {
         let half_turn = [0., 0., 1., 0.];
         let from = Arc::new(Pose { q: vec![Some(ID), Some(ID), None], t: vec![(0,[0.;3]), (1,[1.;3])], age: Vec::new() });
         let to = Arc::new(Pose { q: vec![Some(half_turn), None, Some(ID)], t: vec![(0,[1.;3]), (2,[2.;3])], age: Vec::new() });
-        let target = Target { ped: Guid::NONE, applied: Default::default(), player: 1, npc: false, rig: (1,3,2), started: now, at: now, gap: 0.1, seq: 3, from, to, bones: Arc::new(Bones::new(3)) };
+        let target = Target { weight: 1., ped: Guid::NONE, applied: Default::default(), player: 1, npc: false, rig: (1,3,2), started: now, at: now, gap: 0.1, seq: 3, from, to, bones: Arc::new(Bones::new(3)) };
         let start = target.displayed(now);
         assert_eq!(start.q, vec![Some(ID), None, Some(ID)]);
         assert_eq!(start.t, vec![(0,[0.;3]), (2,[2.;3])]);

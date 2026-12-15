@@ -143,6 +143,7 @@ mod spawn_trace;
 mod walk;
 mod world;
 mod nameplates;
+mod chat_ids;
 mod playerblips;
 mod race;
 mod race_organizers;
@@ -224,7 +225,7 @@ pub(crate) fn is_ours(g: Guid) -> bool {
 const HELP: &str = "sixm: menu (the server browser, F8) | connect <ip> | servers | join <n> | join <host:port> <fingerprint> | site [url] | ui size [percent] | disconnect | name [n] | rules | players | things [watch 1..60] | anim play <dict> <clip> [flags] [ms <n>] [move]|stop|clear|state|keys (a clip on your own ped) | settings | voice [on|off|hotmic [on/off]|status|diag|mute <id>|unmute <id>] (hold N to talk nearby) | tp <name or #id> (also /tp in chat) | ride (H beside another player's car) | bind [menu|console|ride <key>] | ping <id>|all | resources | nui [status|release] | console [open|close] (F9 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
 walk <id> <x> <y> <z> [speed] | walk <id> here|ahead <m> [speed] | stop <id> | health <id> [hp] | del <id>|all | list | \
 model (the player's) | obey <id> | puppets [on|off] | record <name>|stop | find [radius] (adopt a ped) | cars [radius] (models of vehicles near) | \
-update [now] (this build; load a newer one) | story [on|off] (switch between story mode and online; your last save loads) | share [model] [ahead m] (a shared car) | objects | npcs (the shared population) | crashcam (the crash camera, kept off online) | slowtime (menus, scripts, focus and Wasted don't slow time online) | drop <id> | fights | spawnpoint [clear] | pause [status|trace] (the game's pause flags; who asked for a pause)";
+update [now] (this build; load a newer one) | nameplates [perf] (names shown, and what they cost) | story [on|off] (switch between story mode and online; your last save loads) | share [model] [ahead m] (a shared car) | objects | npcs (the shared population) | crashcam (the crash camera, kept off online) | slowtime (menus, scripts, focus and Wasted don't slow time online) | drop <id> | fights | spawnpoint [clear] | pause [status|trace] (the game's pause flags; who asked for a pause)";
 
 /// Every command in [`HELP`]: its name and how it is used (a command with
 /// two forms is there twice).
@@ -307,6 +308,7 @@ fn main(m: Mod) {
     free_save::start(&m);
     m.on_unload(free_save::stop);
     nameplates::load(&m);
+    chat_ids::load(&m);
     discord::start(&m);
     match game_input::install() {
         Ok(n) => m.log(&format!("input: the runner's input reads held back while sixm holds the input ({n} imports)")),
@@ -377,6 +379,8 @@ fn main(m: Mod) {
         timed(&ticker, "anim", || anim::tick_own(&ticker));
         timed(&ticker, "console", || console::tick(&ticker));
         low_fps::part(frame, "voice", || net::with_client_or_none(|c| voice::tick(&ticker, c)));
+        // Once a frame of the game's, from what the network's tick picked.
+        timed(&ticker, "nameplates", || nameplates::draw(&ticker));
         low_fps::part(frame, "ui", || ui::end_tick(&ticker));
         #[cfg(windows)]
         low_fps::part(frame, "padkeys", || pad_keys::tick(&ticker));
@@ -726,6 +730,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "menu" => Ok(menu::command(m, w.next())),
         "ui" => ui::command(m, w.next(), w.next()),
         "update" => Ok(update::command(m, w.next())),
+        "nameplates" => Ok(nameplates::command(w.next())),
         "objects" => Ok(objects::report(net::view().as_ref())),
         "slowtime" => slow_time::command(m),
         "crashcam" => crash_cam::command(m),
@@ -744,6 +749,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
             _ => anim::report(),
         }),
         "poses" => Ok(match w.next() {
+            Some("flow") => pose::playback::flow(w.next() == Some("clear")),
             Some("off") => pose::set_on(false),
             Some("on") => pose::set_on(true),
             _ => pose::report(m, net::view().as_ref()),

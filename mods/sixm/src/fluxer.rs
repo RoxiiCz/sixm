@@ -21,6 +21,8 @@ use larp_net::fluxer::{self as fx, Grant, Pass, PassData};
 const FILE: &str = "fluxer.json";
 /// How long the browser has to come back.
 const WAIT: Duration = Duration::from_secs(5 * 60);
+/// SixM's community on Fluxer: the egui server browser's "Join Us on Fluxer".
+pub(crate) const COMMUNITY: &str = "https://fluxer.gg/vqpUIvta";
 
 #[derive(Default)]
 enum Step {

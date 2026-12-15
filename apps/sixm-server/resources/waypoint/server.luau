@@ -102,7 +102,7 @@ net.on("waypoint:ask", function(src, action, target, seq, x, y, z)
         return
     end
     if type(target) ~= "number" or target % 1 ~= 0 or target < 0 or target > 4294967295 then return end
-    if shareAfter[src] and now() < shareAfter[src].at then return notice(src, "Please wait a moment before inviting again.") end
+    if shareAfter[src] and now() < shareAfter[src].at and not is_admin(src) then return notice(src, "Please wait a moment before inviting again.") end
     -- A failed retry must not forget earlier invitations still in flight.
     local delivered = false
     shareAfter[src] = shareAfter[src] or {sent=false}

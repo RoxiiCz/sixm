@@ -1291,7 +1291,7 @@ pub fn tick(m: &Mod) {
     let action = combat::action(m, client, body, &mut aimed);
     let (mut hits, throws) = crate::timed(m, "net/puppets", || puppets::fighting_tick(m, &view, local, &shared, action, firing, body.zip(aimed)));
     puppets::unseen::flush(client);
-    crate::timed(m, "net/nameplates", || crate::nameplates::draw(m, &view));
+    crate::nameplates::pick(&view);
     crate::recorder::sample(m, &view);
     crate::timed(m, "net/vehtrace", crate::vehtrace::report);
     if view.id.is_some() {

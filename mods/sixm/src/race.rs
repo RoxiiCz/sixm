@@ -306,6 +306,13 @@ pub(crate) fn parse(list: &Table) -> mlua::Result<Vec<Mark>> {
     Ok(out)
 }
 
+/// Every resource's `map.marks` on one map, in resource-name order: the
+/// game is given at most [`MAX_MARKS`], so a resource late in the order
+/// loses the ones past that.
+pub(crate) fn merged(by_resource: &std::collections::BTreeMap<String, Vec<Mark>>) -> Vec<Mark> {
+    by_resource.values().flatten().take(MAX_MARKS).cloned().collect()
+}
+
 pub(crate) fn supported(m: &Mod) -> bool {
     crate::playerblips::supported(m)
 }
@@ -1091,6 +1098,31 @@ mod tests {
 
     fn m(x: f32, kind: &str, label: &str) -> Mark {
         mark(x, 0.0, 0.0, kind, Some(label)).unwrap()
+    }
+
+    #[test]
+    fn map_marks_of_all_resources_share_one_map() {
+        let mut by = std::collections::BTreeMap::new();
+        assert!(merged(&by).is_empty());
+        by.insert("taxi".to_owned(), vec![m(1.0, "next", "Pickup")]);
+        by.insert("bus".to_owned(), vec![m(2.0, "after", "Stop")]);
+        // In resource-name order, each resource's own order kept.
+        let all = merged(&by);
+        assert_eq!(
+            all.iter().map(|w| w.label.as_str()).collect::<Vec<_>>(),
+            ["Stop", "Pickup"]
+        );
+        // Never more than the game is given.
+        by.insert(
+            "a-lot".to_owned(),
+            (0..30).map(|i| m(i as f32, "after", "Many")).collect(),
+        );
+        let all = merged(&by);
+        assert_eq!(all.len(), MAX_MARKS);
+        assert!(all.iter().all(|w| w.label == "Many"));
+        // A stopped resource's marks go.
+        by.remove("a-lot");
+        assert_eq!(merged(&by).len(), 2);
     }
 
     #[test]

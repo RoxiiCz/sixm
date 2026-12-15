@@ -10,6 +10,15 @@ cargo test --no-fail-fast -p larp-net -p sixm-script -p sixm-server -p sixm
 
 With Cargo's default output directory, look for `target/release/sixm-server.exe`, `target/release/sixm.dll` and `target/release/sixm_host.dll`. To play with your own build, copy **both** DLLs into the runner's mods folder, as in [Getting started](../players/getting-started.md): `sixm_host.dll` is what loads SixM in runners without Larp's mod API. This does not build the launcher. For the optional launcher see [build_launcher.ps1](../../tools/build_launcher.ps1), the [package README](../../apps/sixm-launcher/README.txt) and [release checks](releasing.md).
 
+**For a build to play with, use `tools/build_nui.ps1` instead:**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build_nui.ps1
+cargo build --release --locked -p sixm-host
+```
+
+It puts the page helper and the free roam mod into `sixm.dll`, as releases have them. The plain `cargo build` above leaves both out: it's enough for the tests, but pages can't open, so F3 shows its simple text menu instead of the usual one.
+
 ## What GitHub checks
 
 The commands above run the four packages without the CI timing exclusions. Both workflows run for pull requests and pushes to main.

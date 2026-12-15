@@ -9,6 +9,9 @@ Up and Down recall sent lines; Page Up and Page Down scroll; Tab completes
 a command or inserts a player's `#id`, and `/help <command>` explains one. Plain chat
 goes to everyone. Use `/near hello` for people within 40 m in the same
 zone or `/w #12 hello` for player 12. Whispers still pass through the server.
+To see each player's ID by their name in chat (`Ann #5: hello`), tick
+**Settings > Players > Show player IDs in chat** while on a server. It's
+off at first, saved, and shows at once, on lines already there too.
 
 Press **Backtick** to toggle the player list or use `/roster`. Find your
 friend's number. If `/players` shows them but the roster doesn't, compare

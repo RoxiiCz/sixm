@@ -10,9 +10,6 @@ const SCRIPT: &str = include_str!("../../../apps/sixm-server/resources/moderatio
 #[test]
 fn announcement_policy() {
     let vm = Vm::new("moderation", Limits::SERVER, |_| {}).unwrap();
-    let now = Rc::new(Cell::new(0.0_f64));
-    let clock = now.clone();
-    vm.function("", "now", move |_, ()| Ok(clock.get())).unwrap();
     let granted = Rc::new(Cell::new(false));
     let role = granted.clone();
     vm.function("", "is_admin", move |_, id: u32| Ok(id == 0 || (id == 7 && role.get()))).unwrap();
@@ -38,18 +35,21 @@ fn announcement_policy() {
     send(7, "bad\u{7}control");
     send(7, &"é".repeat(161));
     assert!(sent.borrow().is_empty());
+    // An admin never waits between notices.
     send(7, "first notice");
-    send(7, "too soon");
+    send(7, "right after");
     send(0, "console");
-    assert_eq!(&*sent.borrow(), &["An admin: first notice", "An admin: console"]);
-    now.set(5.0);
+    assert_eq!(
+        &*sent.borrow(),
+        &[
+            "An admin: first notice",
+            "An admin: right after",
+            "An admin: console"
+        ]
+    );
     send(7, &"é".repeat(160));
-    assert_eq!(sent.borrow().len(), 3);
-    assert!(vm.fire("player_left", &[json!({"id": 7})]).is_empty());
-    send(7, "new session");
     assert_eq!(sent.borrow().len(), 4);
     granted.set(false);
-    now.set(10.0);
     send(7, "revoked");
     assert_eq!(sent.borrow().len(), 4);
 }
@@ -63,7 +63,7 @@ fn moderation_checks_source_and_input() {
     let calls = Rc::new(Cell::new(0));
     let seen = calls.clone();
     vm.function("", "moderate", move |_, (src, kind, id, text): (u32, String, u32, String)| {
-        let expected = if seen.get() == 0 { (7,"kick",3,"test") } else { (3,"acceptbring",7,"42") };
+        let expected = if seen.get() < 2 { (7,"kick",3,"test") } else { (3,"acceptbring",7,"42") };
         assert_eq!((src, kind.as_str(), id, text.as_str()), expected);
         seen.set(seen.get() + 1);
         Ok("OK")
@@ -73,7 +73,7 @@ fn moderation_checks_source_and_input() {
     for (id, target) in [(9, "#3"), (7, "3"), (7, "#0"), (7, "#3"), (7, "#3")] {
         vm.command("kick", id, &[target.into(), "test".into()], "kick").unwrap().unwrap();
     }
-    assert_eq!(calls.get(), 1);
+    assert_eq!(calls.get(), 2); // The admin's second kick runs at once.
     for cmd in ["bring","goto"] {
         assert!(vm.command_info(cmd).unwrap().restricted);
         vm.command(cmd,3,&["#7".into()],cmd).unwrap().unwrap();
@@ -82,7 +82,7 @@ fn moderation_checks_source_and_input() {
     for src in [0,3,3] {
         vm.command("acceptbring",src,&["#7".into(),"42".into()],"acceptbring").unwrap().unwrap();
     }
-    assert_eq!(calls.get(),2);
+    assert_eq!(calls.get(),3); // A player's second acceptbring, at once, waits.
 }
 
 /// The moderation script with `fixture` first: six players (1 and 6 are
@@ -160,8 +160,9 @@ fn move_requires_an_explicit_source_and_destination() {
     assert!(m(1, "@s #2").1.is_empty());
     assert!(m(1, "#2 @a").1.is_empty());
     assert!(m(1, "#5 @s").1.is_empty());
+    // At the same moment as the last: an admin doesn't wait.
     vm.load("same time", "clock -= 2").unwrap();
-    assert_eq!(m(1, "#2 @s").0, "Please wait a moment before trying again.");
+    assert_eq!(m(1, "#2 @s").1, "2>1");
     let off = movers(&SCRIPT.replace(r#"local moves = "admin""#, r#"local moves = "off""#));
     assert_eq!(moving(&off, 1, "#2 @s").0, "This server has turned off moving other players.");
 }
@@ -172,4 +173,46 @@ fn group_command_queues_one_operation_and_advances_on_timer() {
     assert_eq!(moving(&vm, 1, "@a @s"),
         ("Group move queued; arrival is not confirmed.".into(), "group>1".into()));
     vm.load("advance", "local first = step; step = nil; first(); assert(step); local last = step; step = nil; last(); assert(step == nil)").unwrap();
+}
+
+#[test]
+fn admins_never_wait_between_commands_but_players_do() {
+    let vm = movers(SCRIPT);
+    let run = |command: &str, src: u32, line: &str| {
+        let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+        vm.command(command, src, &args, &format!("{command} {line}"))
+            .unwrap()
+            .unwrap();
+    };
+    let said = || {
+        vm.eval("local s = table.concat(said, '|'); said = {}; return s")
+            .unwrap()
+    };
+    // The same move twice in a row, at the same moment: both go.
+    run("move", 1, "#2 @s");
+    run("move", 1, "#2 @s");
+    assert_eq!(
+        vm.eval("return table.concat(moved, ',')").unwrap(),
+        json!("2>1,2>1")
+    );
+    let sent = "Move request sent. Arrival is not confirmed.";
+    assert_eq!(said(), json!(format!("{sent}|{sent}")));
+    // Accepting an invitation: an admin twice at once, a player waits.
+    vm.load(
+        "accepting",
+        "function moderate(src) table.insert(said, 'accepted ' .. src); return '' end",
+    )
+    .unwrap();
+    run("acceptbring", 6, "#1 42");
+    run("acceptbring", 6, "#1 42");
+    assert_eq!(said(), json!("accepted 6|accepted 6"));
+    run("acceptbring", 2, "#1 42");
+    run("acceptbring", 2, "#1 42");
+    assert_eq!(
+        said(),
+        json!("accepted 2|Please wait a moment before trying again.")
+    );
+    vm.load("later", "clock += 1").unwrap();
+    run("acceptbring", 2, "#1 42");
+    assert_eq!(said(), json!("accepted 2"));
 }

@@ -93,7 +93,14 @@ fn run(m: &Mod, v: &View, action: &str) -> Result<Option<Pending>, &'static str>
 #[test]
 fn access_and_cooldown_are_server_side() {
     let source = include_str!("../../../../apps/sixm-server/resources/car-tools/server.luau");
-    for (role, expected) in [("admin", 1), ("all", 2), ("off", 0), ("typo", 0)] {
+    // Uses after the first moment, then five seconds on: admin 1 never
+    // waits, player 2 does.
+    for (role, first, later) in [
+        ("admin", 2, 3),
+        ("all", 3, 5),
+        ("off", 0, 0),
+        ("typo", 0, 0),
+    ] {
         let lua = mlua::Lua::new();
         lua.load(r#"
             cmd = {}
@@ -106,9 +113,11 @@ fn access_and_cooldown_are_server_side() {
             net = {on=on, emit=function(id, event) if event == "car-tools:use" then uses += 1 end end}
         "#).exec().unwrap();
         lua.load(source.replacen("\"admin\"", &format!("\"{role}\""), 1)).exec().unwrap();
-        lua.load("cmd.fix(0); cmd.fix(1); cmd.flip(1); cmd.fix(2)").exec().unwrap();
-        assert_eq!(lua.globals().get::<i32>("uses").unwrap(), expected);
+        lua.load("cmd.fix(0); cmd.fix(1); cmd.flip(1); cmd.fix(2); cmd.flip(2)")
+            .exec()
+            .unwrap();
+        assert_eq!(lua.globals().get::<i32>("uses").unwrap(), first);
         lua.load("t = 5; cmd.flip(1); cmd.flip(2)").exec().unwrap();
-        assert_eq!(lua.globals().get::<i32>("uses").unwrap(), expected * 2);
+        assert_eq!(lua.globals().get::<i32>("uses").unwrap(), later);
     }
 }

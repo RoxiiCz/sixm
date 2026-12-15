@@ -1,6 +1,7 @@
 //! Frame-local in-game nameplates. No host ABI changes or desktop overlay.
-use larp_mod_api::{Args, Mod, Vector3, game, natives as n, script};
+use larp_mod_api::{Args, Guid, Mod, Vector3, game, natives as n, script};
 use larp_net::View;
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -84,7 +85,8 @@ fn keep(dir: &std::path::Path, on: bool) -> std::io::Result<()> {
 const MAX_TAGS: usize = 4;
 const MAX_CANDIDATES: usize = 8;
 const MAX_NAME_CHARS: usize = 16;
-const MAX_DRAW_RECTS: usize = 320;
+/// The game's rectangles a frame, at most: enough for [`MAX_FALLBACK`] plates.
+const MAX_DRAW_RECTS: usize = 160;
 // This is the title-verified tag, not the GTA V/FiveM head tag (31086).
 const HEAD_BONE: i32 = 21030;
 
@@ -379,61 +381,202 @@ fn nearest<T>(rows: &mut Vec<T>, order: impl Fn(&T, &T) -> std::cmp::Ordering) {
     rows.sort_unstable_by(order);
 }
 
-pub(crate) fn draw(m: &Mod, view: &View) {
-    if !shown() || crate::map_visibility::open() { return; }
+/// Who could get a plate, as the network's tick last saw them.
+struct Candidate {
+    id: u32,
+    guid: Guid,
+    name: String,
+    at: Vector3,
+    /// When their state last came.
+    heard: Instant,
+}
+
+/// The players picked by [`pick`], and when.
+static PICKED: Mutex<(Vec<Candidate>, Option<Instant>)> = Mutex::new((Vec::new(), None));
+/// Picked longer ago than this, nobody is shown: the network's tick stopped
+/// picking (off a server, or a teleport under way).
+const PICKED_FOR: Duration = Duration::from_millis(250);
+
+/// In the network's tick, with no call into the game: the other players
+/// whose replicas are here and whose state came lately. [`draw`] does the rest.
+pub(crate) fn pick(view: &View) {
+    let began = Instant::now();
+    let mut picked = PICKED.lock().unwrap_or_else(|e| e.into_inner());
+    let (list, at) = &mut *picked;
+    list.clear();
+    *at = Some(began);
+    // Hidden, nobody is picked: names then cost nothing.
+    if !shown() {
+        return;
+    }
+    if view.id.is_some() {
+        list.extend(
+            crate::puppets::plate_guids()
+                .into_iter()
+                .filter_map(|(id, guid)| {
+                    let peer = view.players.get(&id)?;
+                    if !remote(view.id, id, id == 99 && peer.key == "00000000") {
+                        return None;
+                    }
+                    let (state, heard) = view.states.get(&id)?;
+                    let [x, y, z] = state.pos;
+                    Some(Candidate {
+                        id,
+                        guid,
+                        name: peer.name.clone(),
+                        at: Vector3::new(x, y, z),
+                        heard: *heard,
+                    })
+                }),
+        );
+    }
+    drop(picked);
+    perf::picked(began.elapsed());
+}
+
+/// What was last seen of a player: on the screen, not behind anything, and
+/// not hidden; and when it was looked at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Seen {
+    guid: Guid,
+    shown: bool,
+    at: Instant,
+}
+
+/// Looked at again a frame, at most: each look is three calls into the game.
+/// With [`MAX_CANDIDATES`] players near, each is looked at every fourth frame;
+/// with players coming all the time, still every eighth (see [`due`]).
+const LOOKS: usize = 2;
+/// Seen longer ago than this, a player gets no plate until looked at again:
+/// after a pause, or the map, or many players coming at once.
+const STALE: Duration = Duration::from_millis(500);
+/// Nearer than this, the plate goes over the head bone; farther, over the
+/// ped's middle (a call fewer, and the difference cannot be seen).
+const HEAD_NEAR: f32 = 30.0;
+/// Where the game's rectangles draw the plates (egui failed): fewer.
+const MAX_FALLBACK: usize = 2;
+
+static SEEN: Mutex<BTreeMap<u32, Seen>> = Mutex::new(BTreeMap::new());
+
+/// Which of `nearby` (nearest first) to look at again this frame, at most
+/// `n`: those not seen yet first, nearest first, then those seen longest
+/// ago. But one seen half of [`STALE`] ago or more goes before them all, so
+/// players coming all the time cannot keep an old answer from being looked at.
+fn due(nearby: &[(u32, Guid)], seen: &BTreeMap<u32, Seen>, n: usize, now: Instant) -> Vec<usize> {
+    let mut known: Vec<(Instant, usize)> = Vec::new();
+    let mut new: Vec<usize> = Vec::new();
+    for (i, (id, guid)) in nearby.iter().enumerate() {
+        match seen.get(id).filter(|s| s.guid == *guid) {
+            Some(s) => known.push((s.at, i)),
+            None => new.push(i),
+        }
+    }
+    known.sort_by_key(|&(at, i)| (at, i));
+    let (old, known): (Vec<_>, Vec<_>) = known
+        .into_iter()
+        .partition(|&(at, _)| now.saturating_duration_since(at) >= STALE / 2);
+    let mut old = old.into_iter().map(|(_, i)| i);
+    let known = known.into_iter().map(|(_, i)| i);
+    let first = old.next();
+    first
+        .into_iter()
+        .chain(new)
+        .chain(old)
+        .chain(known)
+        .take(n)
+        .collect()
+}
+
+/// Whether `seen` still says a plate shows for `guid` at `now`.
+fn still_shown(seen: Option<&Seen>, guid: Guid, now: Instant) -> bool {
+    seen.is_some_and(|s| s.guid == guid && s.shown && now.saturating_duration_since(s.at) <= STALE)
+}
+
+pub(crate) fn draw(m: &Mod) {
+    if !shown() || crate::map_visibility::open() {
+        return;
+    }
+    let picked = PICKED.lock().unwrap_or_else(|e| e.into_inner());
+    if !picked.1.is_some_and(|at| at.elapsed() <= PICKED_FOR) || picked.0.is_empty() {
+        return;
+    }
     let frame = m.call(n::GET_FRAME_COUNT, &Args::new()).map(|r| r.uint());
     if !new_frame(&mut DRAWN.lock().unwrap_or_else(|e| e.into_inner()), frame) {
         return;
     }
+    let began = Instant::now();
+    perf::frame();
     let Some(me) = game::player_ped(m) else {
         return;
     };
     let Some(here) = game::coords(m, me) else {
         return;
     };
-    if view.id.is_none() || !crate::world::screen_faded_in(m) {
+    if !crate::world::screen_faded_in(m) {
         return;
     }
+    // The frame's number, our ped, where it is, and the fade.
+    let mut calls = 4;
     let now = Instant::now();
     let range = range() as f32;
-    let mut nearby: Vec<_> = crate::puppets::plate_guids()
-        .into_iter()
-        .filter_map(|(id, guid)| {
-            let peer = view.players.get(&id)?;
-            if guid == me || !remote(view.id, id, id == 99 && peer.key == "00000000") {
-                return None;
-            }
-            let (state, at) = view.states.get(&id)?;
-            let [x, y, z] = state.pos;
-            let distance = here.distance(Vector3::new(x, y, z));
-            (distance <= range && now.saturating_duration_since(*at) <= Duration::from_secs(2))
-                .then_some((distance, id, guid, &peer.name))
+    let mut nearby: Vec<_> = picked
+        .0
+        .iter()
+        .filter_map(|c| {
+            let distance = here.distance(c.at);
+            (c.guid != me
+                && distance <= range
+                && now.saturating_duration_since(c.heard) <= Duration::from_secs(2))
+            .then_some((distance, c.id, c.guid, c.name.as_str()))
         })
         .collect();
-    nearest(&mut nearby, |a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    let mut tags = Vec::with_capacity(MAX_CANDIDATES);
-    // Bound the native budget, including when all nearby players are off screen.
-    for (distance, id, guid, name) in nearby.into_iter().take(MAX_CANDIDATES) {
-        if !m
-            .call(n::IS_ENTITY_ON_SCREEN, &Args::new().guid(guid))
-            .is_some_and(|r| r.bool())
-            || !m
-                .call(n::IS_ENTITY_OCCLUDED, &Args::new().guid(guid))
-                .is_some_and(|r| !r.bool())
-        {
+    nearest(&mut nearby, |a, b| {
+        a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1))
+    });
+    nearby.truncate(MAX_CANDIDATES);
+    // Looked at a few a frame, in turn: the rest as last seen.
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    seen.retain(|id, _| nearby.iter().any(|n| n.1 == *id));
+    let ids: Vec<_> = nearby.iter().map(|n| (n.1, n.2)).collect();
+    for i in due(&ids, &seen, LOOKS, now) {
+        let (id, guid) = ids[i];
+        let on = |native| m.call(native, &Args::new().guid(guid)).map(|r| r.bool());
+        calls += 1;
+        let mut shown = on(n::IS_ENTITY_ON_SCREEN) == Some(true);
+        if shown {
+            calls += 2;
+            shown = on(n::IS_ENTITY_OCCLUDED) == Some(false)
+                && script::entity::is_entity_visible(m, guid) != Some(false);
+        }
+        seen.insert(
+            id,
+            Seen {
+                guid,
+                shown,
+                at: now,
+            },
+        );
+    }
+    let mut tags = Vec::with_capacity(MAX_TAGS);
+    for &(distance, id, guid, name) in &nearby {
+        if tags.len() == MAX_TAGS {
+            break;
+        }
+        let (_, opacity) = style(distance, range);
+        if opacity <= 0.03 || !still_shown(seen.get(&id), guid, now) {
             continue;
         }
+        calls += 1;
         let Some(at) = game::coords(m, guid) else {
             continue;
         };
-        if script::entity::is_entity_visible(m, guid) == Some(false) {
-            continue;
-        }
-        let head = anchor(
-            at,
-            script::ped::get_ped_bone_coords(m, guid, HEAD_BONE, Vector3::new(0.0, 0.0, 0.0)),
-        );
+        let head = (distance <= HEAD_NEAR).then(|| {
+            calls += 1;
+            script::ped::get_ped_bone_coords(m, guid, HEAD_BONE, Vector3::new(0.0, 0.0, 0.0))
+        });
+        let head = anchor(at, head.flatten());
         let (mut x, mut y) = (f32::NAN, f32::NAN);
+        calls += 1;
         let visible = m
             .call(
                 n::GET_SCREEN_COORD_FROM_WORLD_COORD,
@@ -444,39 +587,44 @@ pub(crate) fn draw(m: &Mod, view: &View) {
             tags.push((distance, id, x, y, name));
         }
     }
+    drop(seen);
+    perf::looked(began.elapsed(), calls);
     // Drawn with egui in the browser's look where it draws.
     let plates = tags
         .iter()
-        .filter_map(|&(distance, id, x, y, name)| {
+        .map(|&(distance, id, x, y, name)| {
             let (scale, opacity) = style(distance, range);
-            (opacity > 0.03).then(|| crate::ui::plates::Plate {
+            crate::ui::plates::Plate {
                 x,
                 y,
                 name: shown_name(name),
                 id,
                 scale,
                 opacity,
-            })
+            }
         })
-        .take(MAX_TAGS)
         .collect();
     if crate::ui::show_plates(m, plates) || tags.is_empty() {
         return;
     }
+    let began = Instant::now();
+    fallback(m, &tags, range);
+    perf::drawn(began.elapsed(), perf::Drawn::Rects);
+}
+
+/// The nearest plates in the game's own rectangles, where egui does not draw.
+fn fallback(m: &Mod, tags: &[(f32, u32, f32, f32, &str)], range: f32) {
     let aspect = m
         .call(n::GET_ASPECT_RATIO, &Args::new())
         .map(|r| r.float())
         .filter(|a| (1.0..=5.0).contains(a))
         .unwrap_or(16.0 / 9.0);
     let mut rects_left = MAX_DRAW_RECTS;
-    let mut placed = Vec::with_capacity(MAX_TAGS);
-    for (distance, id, x, y, name) in tags {
+    let mut placed = Vec::with_capacity(MAX_FALLBACK);
+    for &(distance, id, x, y, name) in tags {
         let label = plate_name(name);
         let badge = format!("{id:02}");
         let (scale, opacity) = style(distance, range);
-        if opacity <= 0.03 {
-            continue;
-        }
         let plate = Plate::new(&label, &badge, x, y, aspect, scale);
         let bounds = plate.bounds();
         let needed = rect_count(&label, &badge);
@@ -485,19 +633,165 @@ pub(crate) fn draw(m: &Mod, view: &View) {
         }
         rects_left -= needed;
         let mut available = true;
-        crate::low_fps::span("plate_fallback", || plate.draw(&label, &badge, |x, y, w, h, ink| {
-            if available {
-                let [r, g, b, a] = color(ink, opacity);
-                available =
-                    script::draw::draw_rect_rt(m, -1, x, y, w, h, 0.0, r, g, b, a).is_some();
-            }
-        }));
+        crate::low_fps::span("plate_fallback", || {
+            plate.draw(&label, &badge, |x, y, w, h, ink| {
+                if available {
+                    let [r, g, b, a] = color(ink, opacity);
+                    available =
+                        script::draw::draw_rect_rt(m, -1, x, y, w, h, 0.0, r, g, b, a).is_some();
+                }
+            })
+        });
         if !available {
             break;
         }
         placed.push(bounds);
-        if placed.len() == MAX_TAGS {
+        if placed.len() == MAX_FALLBACK {
             break;
+        }
+    }
+}
+
+/// `nameplates` in F9.
+pub(crate) fn command(arg: Option<&str>) -> String {
+    match arg {
+        Some("perf") => perf::report(shown(), range()),
+        _ => format!(
+            "names are {}, within {} m (Settings > General > Interface): `nameplates perf` says what they cost",
+            if shown() { "shown" } else { "hidden" },
+            range()
+        ),
+    }
+}
+
+/// What the plates cost, over 5 s windows: `nameplates perf` in F9.
+pub(crate) mod perf {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    const WINDOW: Duration = Duration::from_secs(5);
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub(super) struct Totals {
+        pub pick: Duration,
+        pub look: Duration,
+        pub draw: Duration,
+        /// Drawing with the game's rectangles, where egui does not draw.
+        pub rects: Duration,
+        pub calls: u64,
+        pub frames: u64,
+        pub quick: u64,
+        pub full: u64,
+        pub rect_frames: u64,
+    }
+
+    /// How the plates were drawn.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Drawn {
+        /// Their pictures handed to the painter, without a frame of egui's.
+        Quick,
+        /// In a frame of egui's (a picture was to be made).
+        Egui,
+        /// With the game's rectangles (egui does not draw).
+        Rects,
+    }
+
+    struct Windows {
+        now: Totals,
+        since: Option<Instant>,
+        last: Option<(Totals, Duration)>,
+    }
+
+    static WINDOWS: Mutex<Windows> = Mutex::new(Windows {
+        now: Totals {
+            pick: Duration::ZERO,
+            look: Duration::ZERO,
+            draw: Duration::ZERO,
+            rects: Duration::ZERO,
+            calls: 0,
+            frames: 0,
+            quick: 0,
+            full: 0,
+            rect_frames: 0,
+        },
+        since: None,
+        last: None,
+    });
+
+    fn with(f: impl FnOnce(&mut Totals)) {
+        let mut w = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let since = *w.since.get_or_insert(now);
+        if now.duration_since(since) >= WINDOW {
+            w.last = Some((std::mem::take(&mut w.now), now.duration_since(since)));
+            w.since = Some(now);
+        }
+        f(&mut w.now);
+    }
+
+    pub fn picked(took: Duration) {
+        with(|t| t.pick += took)
+    }
+    pub fn frame() {
+        with(|t| t.frames += 1)
+    }
+    pub fn looked(took: Duration, calls: u64) {
+        with(|t| {
+            t.look += took;
+            t.calls += calls;
+        })
+    }
+    /// The plates drawn, and how.
+    pub fn drawn(took: Duration, how: Drawn) {
+        with(|t| match how {
+            Drawn::Quick | Drawn::Egui => {
+                t.draw += took;
+                if how == Drawn::Quick {
+                    t.quick += 1;
+                } else {
+                    t.full += 1;
+                }
+            }
+            Drawn::Rects => {
+                t.rects += took;
+                t.rect_frames += 1;
+            }
+        })
+    }
+
+    pub(super) fn said(t: &Totals, over: Duration, shown: bool, range: u32) -> String {
+        if !shown {
+            return "names are hidden: they cost nothing".into();
+        }
+        if t.frames == 0 {
+            return format!(
+                "no names were drawn in the last {:.0} s (nobody within {range} m, or not on a server)",
+                over.as_secs_f32()
+            );
+        }
+        let frames = t.frames as f64;
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0 / frames;
+        format!(
+            "names over the last {:.1} s, {:.0} fps, within {range} m: picking {:.3} ms a frame, looking {:.3} ms ({:.1} calls into the game), drawing {:.3} ms ({} quick, {} with egui), the game's rectangles {:.3} ms ({} frames)",
+            over.as_secs_f32(),
+            frames / over.as_secs_f64().max(0.001),
+            ms(t.pick),
+            ms(t.look),
+            t.calls as f64 / frames,
+            ms(t.draw),
+            t.quick,
+            t.full,
+            ms(t.rects),
+            t.rect_frames,
+        )
+    }
+
+    pub fn report(shown: bool, range: u32) -> String {
+        let w = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+        match (w.last, w.since) {
+            (Some((t, over)), _) => said(&t, over, shown, range),
+            (None, Some(since)) => said(&w.now, since.elapsed(), shown, range),
+            (None, None) => said(&Totals::default(), WINDOW, shown, range),
         }
     }
 }
@@ -558,6 +852,188 @@ mod tests {
         }
     }
     #[test]
+    fn players_are_looked_at_in_turn_a_few_a_frame() {
+        let guid = |n| Guid { low: n, high: 0 };
+        let nearby: Vec<_> = (1..=MAX_CANDIDATES as u32)
+            .map(|id| (id, guid(u64::from(id))))
+            .collect();
+        let mut seen = BTreeMap::new();
+        let start = Instant::now();
+        let mut last = BTreeMap::new();
+        for frame in 0..40u32 {
+            let now = start + Duration::from_millis(u64::from(frame) * 16);
+            let due = due(&nearby, &seen, LOOKS, now);
+            assert!(due.len() <= LOOKS);
+            if frame == 0 {
+                assert_eq!(due, [0, 1], "the nearest first, when nobody was seen yet");
+            }
+            for i in due {
+                let (id, guid) = nearby[i];
+                seen.insert(
+                    id,
+                    Seen {
+                        guid,
+                        shown: true,
+                        at: now,
+                    },
+                );
+                if let Some(before) = last.insert(id, frame) {
+                    assert_eq!(
+                        frame - before,
+                        (MAX_CANDIDATES / LOOKS) as u32,
+                        "every fourth frame"
+                    );
+                }
+            }
+        }
+        assert_eq!(last.len(), MAX_CANDIDATES);
+        // Another replica for the same player is looked at at once.
+        let mut moved = nearby.clone();
+        moved[5].1 = guid(99);
+        assert_eq!(due(&moved, &seen, LOOKS, start)[0], 5);
+    }
+
+    #[test]
+    fn players_coming_all_the_time_cannot_keep_an_old_answer() {
+        let guid = |n: u32| Guid {
+            low: u64::from(n),
+            high: 0,
+        };
+        let start = Instant::now();
+        let mut seen: BTreeMap<u32, Seen> = BTreeMap::new();
+        let stay: Vec<(u32, Guid)> = (1..=6).map(|id| (id, guid(id))).collect();
+        let mut next = 100;
+        for frame in 0..300u64 {
+            let now = start + Duration::from_millis(frame * 33);
+            // Six stay near; the two farther places are new players every
+            // frame, as many as are looked at a frame.
+            let mut nearby = stay.clone();
+            for _ in 0..LOOKS {
+                nearby.push((next, guid(next)));
+                next += 1;
+            }
+            seen.retain(|id, _| nearby.iter().any(|n| n.0 == *id));
+            for i in due(&nearby, &seen, LOOKS, now) {
+                let (id, guid) = nearby[i];
+                seen.insert(
+                    id,
+                    Seen {
+                        guid,
+                        shown: true,
+                        at: now,
+                    },
+                );
+            }
+            if frame >= 3 {
+                for &(id, guid) in &stay {
+                    assert!(
+                        still_shown(seen.get(&id), guid, now),
+                        "#{id} not looked at for {} ms at frame {frame}",
+                        now.duration_since(seen[&id].at).as_millis()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn after_a_pause_nobody_shows_until_looked_at_again() {
+        let guid = Guid { low: 7, high: 0 };
+        let at = Instant::now();
+        let seen = Seen {
+            guid,
+            shown: true,
+            at,
+        };
+        assert!(still_shown(
+            Some(&seen),
+            guid,
+            at + Duration::from_millis(100)
+        ));
+        assert!(still_shown(Some(&seen), guid, at + STALE));
+        // Paused, or the map open: the answer is old on the way back.
+        assert!(!still_shown(Some(&seen), guid, at + Duration::from_secs(3)));
+        // Another replica, or never seen, or seen hidden.
+        assert!(!still_shown(Some(&seen), Guid { low: 8, high: 0 }, at));
+        assert!(!still_shown(None, guid, at));
+        assert!(!still_shown(
+            Some(&Seen {
+                shown: false,
+                ..seen
+            }),
+            guid,
+            at
+        ));
+        // The oldest is looked at first on the way back.
+        let mut all = BTreeMap::new();
+        all.insert(
+            1,
+            Seen {
+                at: at + Duration::from_millis(50),
+                ..seen
+            },
+        );
+        all.insert(2, Seen { at, ..seen });
+        all.insert(
+            3,
+            Seen {
+                at: at + Duration::from_millis(20),
+                ..seen
+            },
+        );
+        let nearby = [(1, guid), (2, guid), (3, guid)];
+        assert_eq!(
+            due(&nearby, &all, LOOKS, at + Duration::from_secs(3)),
+            [1, 2]
+        );
+        // Hidden names are not picked: they cost nothing.
+        assert!(perf::said(&perf::Totals::default(), STALE, false, 120).contains("nothing"));
+    }
+
+    #[test]
+    fn perf_says_the_cost_a_frame() {
+        let t = perf::Totals {
+            pick: Duration::from_millis(30),
+            look: Duration::from_millis(150),
+            draw: Duration::from_millis(60),
+            calls: 3000,
+            frames: 300,
+            quick: 297,
+            full: 3,
+            ..Default::default()
+        };
+        let said = perf::said(&t, Duration::from_secs(5), true, 120);
+        assert!(said.contains("60 fps"), "{said}");
+        assert!(
+            said.contains("picking 0.100 ms") && said.contains("looking 0.500 ms (10.0 calls"),
+            "{said}"
+        );
+        assert!(
+            said.contains("drawing 0.200 ms (297 quick, 3 with egui)"),
+            "{said}"
+        );
+        assert!(
+            said.contains("the game's rectangles 0.000 ms (0 frames)"),
+            "{said}"
+        );
+        let rects = perf::Totals {
+            rects: Duration::from_millis(90),
+            rect_frames: 300,
+            ..t
+        };
+        let said = perf::said(&rects, Duration::from_secs(5), true, 120);
+        assert!(
+            said.contains("drawing 0.200 ms") && said.contains("rectangles 0.300 ms (300 frames)"),
+            "{said}"
+        );
+        assert!(perf::said(&t, Duration::from_secs(5), false, 120).contains("hidden"));
+        assert!(
+            perf::said(&perf::Totals::default(), Duration::from_secs(5), true, 120)
+                .contains("no names")
+        );
+    }
+
+    #[test]
     fn one_frame_gets_its_tags_once() {
         let mut drawn = None;
         let frames = [7, 7, 8, 9, 9, 9, 10].map(Some);
@@ -612,7 +1088,7 @@ mod tests {
         let widest = plate_name("m".repeat(MAX_NAME_CHARS).as_str());
         let id = u32::MAX.to_string();
         assert!(rect_count(&widest, &id) <= MAX_DRAW_RECTS);
-        assert!(4 * rect_count("troid", "02") <= MAX_DRAW_RECTS);
+        assert!(MAX_FALLBACK * rect_count("troid", "02") <= MAX_DRAW_RECTS);
         for (x, y) in [(0.04, 0.08), (0.5, 0.5), (0.96, 0.96)] {
             let mut drawn = 0;
             Plate::new(&widest, &id, x, y, 1.0, 1.0).draw(&widest, &id, |cx, cy, w, h, _| {

@@ -246,6 +246,21 @@ The console itself can always run everything.
 | `restart`, `restart now`, `restart cancel` | restart the whole server after telling everyone (30 s, or `restart 5m`), on the latest release if it is newer ([how](https://github.com/traidy2222/sixm/blob/main/docs/hosting/updates.md#restart-from-the-console)) |
 | anything else | a resource's command, as the console: `say hello` (the chat's) |
 
+### Optional local dashboard
+
+If you prefer a browser, [SixAdmin](https://github.com/rpScripts/SixAdmin#run)
+is a separate community tool. It starts the stock server,
+reads its console output and sends commands to manage players and resources.
+Stop any running copy first. Don't run it alongside another process manager
+for the same server.
+
+Keep the panel on the host computer. Treat operator access like access to
+the server console. Even with a limited command set, an operator can stop
+the server or ban players. Use a [viewer or moderator login](https://github.com/rpScripts/SixAdmin#team-access)
+for narrower access. Panel roles are separate from in-game admin rights.
+The panel's restart button runs the same executable again, without
+the update check that the server's own `restart` command performs.
+
 ## 7. Your own resources
 
 A resource is a folder in `resources/`: a small `resource.toml` and Luau

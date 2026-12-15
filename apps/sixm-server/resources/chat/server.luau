@@ -346,9 +346,6 @@ register_command("zone", function(src, args)
 	if not is_story and n == STORY_ZONE then
 		return reply("zone " .. STORY_ZONE .. " is for story mode: `story on` in F9 and restart")
 	end
-	if not allowed(src) then
-		return reply("wait a moment before changing zone again")
-	end
 	if not set_zone(target, n) then
 		return reply("could not move #" .. target)
 	end

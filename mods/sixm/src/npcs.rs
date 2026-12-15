@@ -764,7 +764,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
                 s.seq = s.seq.wrapping_add(1);
                 s.seq
             });
-            if let Some(state) = crate::low_fps::span("npc_state", || state_of(m, g, seq, start.elapsed().as_millis() as u32)) {
+            if let Some(state) = crate::low_fps::span("npc_state", || state_of(m, g, seq, crate::net::sample_clock())) {
                 crate::low_fps::span("npc_send", || client.send_object_state(id, state));
             }
             with(|s| s.mine.get_mut(&id).map(|x| x.last_sent = Some(now)));

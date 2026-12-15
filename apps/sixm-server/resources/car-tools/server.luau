@@ -20,7 +20,7 @@ local function tool(name)
             return deny("You can't use car tools here.")
         end
         local t = now()
-        if last[src] and t - last[src] < 5 then return deny("Wait a moment before using car tools again.") end
+        if last[src] and t - last[src] < 5 and not is_admin(src) then return deny("Wait a moment before using car tools again.") end
         last[src] = t
         net.emit(src, "car-tools:use", name)
     end

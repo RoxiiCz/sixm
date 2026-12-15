@@ -961,3 +961,36 @@ fn a_lost_connection_neither_exposes_a_running_scene_nor_keeps_an_ended_one() {
     a.emit("sixm:scene", vec![json!(false)]);
     until("the cutscene is over", || server.zone(on) == Some(1));
 }
+
+#[test]
+fn local_status_json_reports_roster_and_resource_state() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let admins = crate::Admins { keys: Admins::default(), file: "admins.txt".into() };
+    let host = Resources::start(&server, shipped(), admins.keys.clone(), |_| {});
+    let players = || {
+        let line = crate::admin(&server, &admins, "players --json").unwrap();
+        serde_json::from_str::<serde_json::Value>(&line).unwrap()
+    };
+    assert_eq!(players(), serde_json::json!({"sixm_status": 1, "players": []}));
+    let client = Client::connect(&server.addr.to_string(), "river", Identity::generate().unwrap()).unwrap();
+    let _ = wait(&client, 350);
+    let status = players();
+    let row = &status["players"][0];
+    assert_eq!(row["name"], "river");
+    assert_eq!(row["key"].as_str().unwrap().len(), 8);
+    assert_eq!(row.as_object().unwrap().len(), 3);
+    let chat = || {
+        let line = host.console("resources --json");
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["sixm_status"], 1);
+        value["resources"].as_array().unwrap().iter().find(|r| r["name"] == "chat").unwrap().clone()
+    };
+    assert_eq!(chat()["running"], true);
+    assert!(chat()["kib"].is_number());
+    host.console("stop chat");
+    assert_eq!(chat()["running"], false);
+    assert!(chat()["kib"].is_null());
+    assert!(host.console("resources").contains("chat: stopped"));
+}
