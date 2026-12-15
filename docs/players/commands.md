@@ -33,7 +33,7 @@ scripts; running client scripts get the next chance, then the server.
 | `/time` | `21:30`, `freeze`, `run`, or nothing | **Admin:** set, stop or restart the clock for everyone, or show it. |
 | `/weather` | a name and optionally `now`, `cycle`, `none`, or nothing | **Admin:** change the weather for everyone, or show it. `cycle` lets it change by itself. |
 | `/tag` | optional `#id` first, then `on`, `off`, `text word`, `colour name` or `#rrggbb`, `bold on`/`off`, `reset`, `brackets on`/`off`/`default`, or nothing | **Admin:** your own tag before your name in chat and on your nameplate, as `[Admin] Ann`: show or hide it, change its word, colour or bold, or go back to the server's tag (`[admin_tag]` in server.toml). With `#id` first, another admin's (`/tag #5 colour green`); they are told. `brackets` is for every admin's tag at once; `default` goes back to server.toml's. Kept for next time. |
-| `/ban` | `#id [reason]` | **Admin:** remove a non-admin and refuse their current key. |
+| `/ban` | `#id [reason]` | **Admin:** remove a non-admin and refuse their current key, and their Fluxer account where the server requires Fluxer. |
 | `/whitelist` | `[on/off/add/remove/refused/after number]` | **Admin:** manage invitations privately. |
 | `/bans` | `[after number]` | **Admin:** private list of bans. |
 | `/unban` | `number` | **Admin:** remove a ban by its list number. |
@@ -195,7 +195,8 @@ server, in free roam. The server keeps the time and decides who finished where.
 **Running a race.** Each race's start is on the map ("Race: airport"). Go there and the panel says
 "Press E to start it". Pressing E opens the race and tells everyone in chat; they have 60 seconds to type
 `/race join` (or press E at the start). Then a five-second count begins by itself, once everyone is in
-their car (it waits up to 20 seconds more for anyone still getting there); whoever opened it can
+their car (it waits up to 20 seconds more for anyone still getting there, and no one else can join
+then); whoever opened it can
 `/race start` to skip the wait.
 
 When you join:
