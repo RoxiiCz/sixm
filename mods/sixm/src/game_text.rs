@@ -410,6 +410,9 @@ extern "system" fn on_find(table: usize, hash: u32, exact: u8, found: usize) -> 
 /// The vtable's page (code and table) and the lookup's hook, once.
 fn ours_ready(s: &mut State) -> Result<usize, String> {
     let base = base(s)?;
+    // The list menus check this entry's bytes once: let them see it
+    // unpatched, or race and resource menus stay off for the session.
+    let _ = crate::list_menu::supported();
     if VTABLE.load(Ordering::Acquire) != 0 {
         return Ok(base);
     }

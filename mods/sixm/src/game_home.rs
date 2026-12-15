@@ -968,6 +968,11 @@ pub(crate) fn screen(app: u32, on: bool) {
     let Some((owner, texts, extra)) =
         with(|s| s.apps.iter().find(|a| a.id == app).map(|a| (a.owner.clone(), a.texts.clone(), a.rows)))
     else {
+        // Its resource stopped while the screen was open: the forced rows
+        // still go, or the real Settings screen keeps them.
+        if !on {
+            rows_arm(0, notify_held);
+        }
         return;
     };
     // Called from the peek, which holds the UI lock.
