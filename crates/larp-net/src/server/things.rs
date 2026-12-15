@@ -71,8 +71,12 @@ impl Ledger {
             }
             Action::Stow{id,rev} => {
                 let r=self.rows.get(&id)?;
-                if r.zone!=zone || r.item.rev!=rev
-                    || !matches!(r.item.place,Attached{holder,..} if holder==who) {return None}
+                // One's own, in the hand or let go of: it was used up or is gone.
+                let own=match r.item.place {
+                    Attached{holder,..} => holder==who,
+                    Loose{..} => r.debt==key,
+                };
+                if r.zone!=zone || r.item.rev!=rev || !own {return None}
                 self.rows.remove(&id);
             }
             Action::Take{id,rev,slot} => {
@@ -214,6 +218,17 @@ mod tests {
     const HAND:Action=Make{prop:PROP,slot:Left};
     const DROP:Action=Drop{id:1,rev:1,pos:O};
 
+    #[test]
+    fn only_who_let_go_may_say_its_gone() {
+        let mut l=Ledger::default();
+        let t=Instant::now();
+        assert!(l.apply(1,"a",0,O,RIGHT,t).is_some());
+        assert!(l.apply(1,"a",0,O,DROP,t).is_some());
+        assert!(l.apply(2,"b",0,O,Stow{id:1,rev:2},t).is_none());
+        assert!(l.apply(1,"a",0,O,Stow{id:1,rev:1},t).is_none());
+        assert!(l.apply(1,"a",0,O,Stow{id:1,rev:2},t).is_some());
+        assert!(l.rows.is_empty());
+    }
     #[test]
     fn death_waits_for_respawn_then_pose() {
         let dead=pose(Some(true),false);

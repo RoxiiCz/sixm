@@ -230,7 +230,8 @@ enum Command {
         /// Cycle one worn item every ten seconds (hex; requires --stand and --model).
         #[arg(long, requires_all = ["stand", "model"], conflicts_with_all = ["walk", "path"])]
         hat: Option<String>,
-        /// Hold a hex object model[:decimal bone] for alternating ten-second periods.
+        /// Hold a hex object model[:decimal bone] for ten seconds, throw it and
+        /// leave it there for ten, then have nothing for ten.
         #[arg(long, value_parser=parse_hold)]
         hold: Option<larp_net::proto::Prop>,
         /// The circle's centre.
@@ -1414,6 +1415,10 @@ fn bot(
     let mut reported=std::collections::BTreeMap::new();
     let mut cycle=None;
     let mut next_hold=Instant::now();
+    let mut next_throw=Instant::now();
+    let mut loose=std::collections::BTreeMap::new();
+    let mut thrown:Option<(u64,Instant,u32)>=None;
+    let mut stood=[0f32;3];
     let mut hat_tick = None;
     let mut bare = std::collections::HashMap::<u32, u32>::new();
     let mut mirror_from = None;
@@ -1488,14 +1493,41 @@ fn bot(
                 if !seen.contains_key(&(holder,id)) {println!("no longer holding holder={holder} item={id}");}
             }
             reported=seen;
+            for item in v.things.values() {
+                if let Place::Loose{pos,moving,..}=item.place && loose.insert(item.id,moving)!=Some(moving) {
+                    println!("{} item={} at {:.1} {:.1} {:.1}",if moving {"flying"} else {"lies"},item.id,pos[0],pos[1],pos[2]);
+                }
+            }
+            loose.retain(|id,_| {
+                let still=v.things.get(id).is_some_and(|t|matches!(t.place,Place::Loose{..}));
+                if !still {println!("no longer lying item={id}");}
+                still
+            });
             if let Some(prop)=hold && v.things_enabled && now>=next_hold {
-                let on=now.duration_since(start).as_secs()%20<10;
-                match (on,mine) {
-                    (true,None)=>client.thing(ThingAction::Make{prop,slot:Slot::Right}),
-                    (false,Some(item))=>client.thing(ThingAction::Stow{id:item.id,rev:item.rev}),
+                next_hold=now+Duration::from_millis(500);
+                let phase=now.duration_since(start).as_secs()%30/10;
+                let mine=mine.copied();
+                let lying=thrown.and_then(|(id,_,_)|v.things.get(&id)).filter(|t|matches!(t.place,Place::Loose{..}));
+                match (phase,mine,lying) {
+                    (0,None,None)=>client.thing(ThingAction::Make{prop,slot:Slot::Right}),
+                    (1,Some(item),_)=>{
+                        thrown=Some((item.id,now,0u32));
+                        client.thing(ThingAction::Drop{id:item.id,rev:item.rev,pos:[stood[0],stood[1],stood[2]+1.]});
+                    }
+                    (2,Some(item),_)=>client.thing(ThingAction::Stow{id:item.id,rev:item.rev}),
+                    (0|2,None,Some(item))=>client.thing(ThingAction::Stow{id:item.id,rev:item.rev}),
                     _=>{}
                 }
-                next_hold=now+Duration::from_millis(500);
+            }
+            // A short throw: four metres in a second, and down.
+            if let Some((id,at,seq))=thrown.as_mut() && now>=next_throw
+                && let Some(item)=v.things.get(&*id) && matches!(item.place,Place::Loose{moving:true,..}) {
+                next_throw=now+Duration::from_millis(100);
+                let t=now.duration_since(*at).as_secs_f32().min(1.);
+                let pos=[stood[0]+4.*t,stood[1],stood[2]+1.-2.*t*t];
+                *seq+=1;
+                if t<1. {client.thing_at(larp_net::proto::ThingMotion{id:*id,rev:item.rev,seq:*seq,pos});}
+                else {client.thing(ThingAction::Rest{id:*id,rev:item.rev,pos});}
             }
         }
         bare.retain(|id, item| {
@@ -1788,6 +1820,7 @@ fn bot(
             if dead_at.is_some() {
                 state = dead(state, &mut held);
             }
+            stood=state.pos;
             client.send_state(state);
         } else if stand && v.id.is_some() {
             seq += 1;
@@ -1810,6 +1843,7 @@ fn bot(
             if dead_at.is_some() {
                 state = dead(state, &mut held);
             }
+            stood=state.pos;
             client.send_state(state);
         } else if walk && v.id.is_some() {
             seq += 1;
@@ -1823,6 +1857,7 @@ fn bot(
             if dead_at.is_some() {
                 state = dead(state, &mut held);
             }
+            stood=state.pos;
             client.send_state(state);
         }
         if seconds > 0.0 && start.elapsed().as_secs_f32() >= seconds {

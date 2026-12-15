@@ -89,6 +89,11 @@ a preference to stop voice altogether; `voice on` restores it.
   compatible clients. F9 `outfit` inspects yours; `outfit 12` inspects
   player 12's data. Neither changes your clothes.
 
+### Barber shops and salons
+
+In Free Roam, follow the game's prompts to sit down and choose a cut.
+SixM sends hair and facial hair changes with your outfit.
+
 ## Controls
 
 On Windows you can use the keyboard and controller at the same time.
@@ -124,6 +129,8 @@ and press the D-pad direction. A dash means no default.
 | `tertiary` | Third action, e.g. confirm a mode switch in classic view | M | Y |
 | `page_up` | Previous page or tab | Page Up | LB |
 | `page_down` | Next page or tab | Page Down | RB |
+| `hotmic` | Hot mic on or off | — | — |
+| `voicemap` | Voice range map: who is around you and inside your voice range | F11 | — |
 
 On a fresh Neo launcher profile, use **Home** for the browser and **F8**
 for the console. In the console, type a command such as `players` and

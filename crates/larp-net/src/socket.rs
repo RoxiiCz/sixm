@@ -18,7 +18,10 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use quinn::udp::{RecvMeta, Transmit};
-use quinn::{AsyncUdpSocket, Runtime, UdpPoller};
+use quinn::{AsyncUdpSocket, UdpPoller};
+#[path = "udp_transport.rs"]
+mod transport;
+pub(crate) use transport::refused;
 use tokio::sync::broadcast;
 
 const COOKIE: [u8; 4] = [0x21, 0x12, 0xa4, 0x42];
@@ -46,14 +49,13 @@ impl Shared {
     /// Takes `socket` over (within a Tokio runtime). `router`: behave as if
     /// behind one (see the field).
     pub fn new(socket: std::net::UdpSocket, router: bool) -> io::Result<Arc<Shared>> {
-        let raw = socket.try_clone()?;
-        // Windows makes the copy one that programs we start inherit, whatever
-        // the standard library asks for: a server that started itself again
-        // (`restart`) then held its old port through the new one, which had
-        // to move to another where nobody looks for it.
-        #[cfg(windows)]
-        socket2::SockRef::from(&raw).set_no_inherit(true)?;
-        let quic = quinn::TokioRuntime.wrap_udp_socket(socket)?;
+        let force = std::env::var_os("SIXM_PLAIN_UDP").as_deref() == Some(std::ffi::OsStr::new("1"));
+        Self::open(socket, router, force)
+    }
+
+    fn open(socket: std::net::UdpSocket, router: bool, force: bool) -> io::Result<Arc<Shared>> {
+        let (quic, raw) = transport::Transport::open(socket, force, |s| quinn::udp::UdpSocketState::new(s.into()))?;
+        let quic = Arc::new(quic);
         Ok(Arc::new(Shared { quic, raw, heard: broadcast::channel(64).0, router: router.then(Mutex::default) }))
     }
 

@@ -82,6 +82,8 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` a
 | `world.set_people` | `number` | The same for people on foot. `world.get()` has it as `people`. | `world.set_people(0.8)` |
 | `world.set_weather` | `name, instant?` | `true` (and `"queued"` while another change runs), or `false` and why. `sunny`, `clear`, `clouds`, `overcast`, `fog`, `drizzle`, `rain`, `thunder`, `hurricane`, `none` (each player's own) or `cycle`. Normally blends for 30 seconds. | `world.set_weather("thunder", true)` |
 | `voice.set_mode` | `id, mode` | Only `voice`. Returns metres or nil for missing player, policy or mode. Byte 0 whisper, 1 normal, 2 shout. | `voice.set_mode(id, 1)` |
+| `voice.join` | `id, channel` | Only `voice`. Puts the player on voice channel `channel`, a whole number from 0. Returns true, also if they already were on it; false for a missing player, no voice policy, or 8 channels already. Players on a channel hear one another's talking in the same zone however far apart, within the usual limit of 8 talkers heard at once. See the [voice resource](../../apps/sixm-server/resources/voice/README.md). | `voice.join(id, 3)` |
+| `voice.leave` | `id, channel` | Only `voice`. Takes the player off the channel. Returns true if they were on it. Stopping or restarting `voice` and a player leaving do this for you. | `voice.leave(id, 3)` |
 
 ## Client
 
@@ -89,7 +91,7 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` a
 |---|---|---|---|
 | `me` | none | Local `{id,name}` or nil. | `me()` |
 | `players` | none | List of `{id,name}` only: self when available plus players in view. | `players()` |
-| `player` | `id` | Record or nil. Adds `pos={x,y,z}` when known. | `player(id)` |
+| `player` | `id` | Record or nil. Adds `pos={x,y,z}` when known; your own also `heading`, 0–360 degrees as `GetEntityHeading` gives it. | `player(id)` |
 | `roster_session` | none | Table: `mode` (story/free at VM setup), optional `latency` (round trip ms, capped at 99999). | `roster_session()` |
 | `net.emit` | `name, ...` | Void. Queues an event to server listeners; sender supplied automatically. | `net.emit("demo:count", 2)` |
 | `execute` | `line` | Void. Queues `settings` or `rebinds` locally, and `tp` too unless a running resource registers its own `tp` (which then gets every `/tp`, the F9 console's too); other names try client commands before the server. Not a general F9 console. | `execute("settings")` |
@@ -113,6 +115,9 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` a
 | `ui.hide` | `surface` | Void. Only clears a panel still owned by this resource. | `ui.hide("left")` |
 | `ui.game_notice` | `kind, title, line?, seconds?` | The game's own notice: `big` (the headline in the middle, `line` under it), `toast` (a line on the right), `tip` (a box on the left), `card` (top right, `line` under the title) or `banner`. Posted next frame, in place of this resource's last one of that kind; up to 200 bytes a field, 30 s. True when this build has them; false means use `ui.notify`. An unknown kind raises. | `ui.game_notice("big", "GO!", "airport")` |
 | `map.marks` | `list` or nil | Client. This resource's marks on the map, as `race.marks` takes them: up to 20 `{x,y,z,kind,label?}`; kind `next` or `finish` (each such mark, from any resource, gets its own checkpoint beam with its blip), `after`, `grid`, `start` or `organizer` (blips); label up to 32 characters. Only this player sees them. Nil or an empty list takes them off; they go when the resource stops. All resources share the 20 the game is given, in resource-name order. Boolean: false if unsupported (show the place another way). | `map.marks({{x=1,y=2,z=3,kind="next",label="Pickup"}})` |
+| `health.set` | `n` | Client. Sets this player's own health to `n`, a number from 0 to 100000, capped at the character's maximum. A number above 0 is at least 1, so only `0` kills. Returns the health read back, or false in story mode, during a race, when the character's maximum cannot be read, or on a player who is dead, except `health.set(0)`, which leaves them dead and returns 0 (use `health.revive` to bring them back). `0` kills: the death is reported as any other (the server gets `died`), and the automatic respawn follows unless a resource holds it. A number out of range (negative, NaN, huge) raises. | `health.set(50)` |
+| `health.revive` | `x?, y?, z?` | Client. Brings this player back from a death with full health, where they lie or at `x, y, z` (all three or none, each within 100000 of the origin; a part of a point raises). Seen as a normal respawn: the server gets `respawned` once and no automatic respawn follows. Boolean: false if the player is alive, in story mode or in a race, or the game did not bring them back. | `health.revive()` |
+| `health.hold` | `on` | Client. `true` keeps this player down after a death instead of the automatic respawn after 5 s, until the resource calls `health.hold(false)`. A revive does not end a hold, so a hold not let go keeps the next death down too. Each death is kept down for at most 10 minutes, then the normal respawn comes. The hold goes when the resource stops or fails to start, when the player disconnects, and when the player's ped changes (another character or a model change); one resource letting go leaves another's hold. Boolean: false if there is no player yet. | `health.hold(true)` |
 | `ui.notify` | `text, ms?` | Void. First 300 characters, 500–15000 ms, default 4000. | `ui.notify("Ready", 2000)` |
 
 Surfaces: `left`/`menu` or `hud`/`right`. Width clamped to 4–120 columns. Up to 40 rows like `{band="title", spans={{0,"Score","good"}}}`. Bands: plain (default), title, selected, rule, head. First 32 spans per row: column 0–200, text up to 200 characters, optional colour (text, heading, dim, value, good, warn, accent, red or `{r,g,b}` with channels 0–255). Prefer ASCII for the fallback renderer.
@@ -136,7 +141,7 @@ Key and action presses are hidden by the console, menu, a capturing page or anot
 | `input.action_types_nothing` | `id`, `pad?` | Boolean: the action's key types nothing (F1-F12), or with `pad` true its controller shortcut is held with LB or RB, so it reaches other resources while a box takes the typing; unknown false. | `input.action_types_nothing("spawn", true)` |
 | `input.overlay_busy` | none | Boolean: input held, console/menu open or browser capturing. | `input.overlay_busy()` |
 
-Actions: menu, console, ride, spawn, chat, command_chat, roster, talk, up, down, left, right, accept, back, secondary, tertiary, page_up, page_down.
+Actions: menu, console, ride, spawn, chat, command_chat, roster, talk, up, down, left, right, accept, back, secondary, tertiary, page_up, page_down, hotmic, voicemap.
 Pad: a, b, x, y, up, down, left, right, lb, rb, lb+left, lb+right, rb+up, rb+down.
 Keys (case-insensitive): ASCII letters and digits, f1–f12, enter/return, escape/esc, tab, space, backspace, up/down/left/right, pageup, pagedown, home, end, shift, ctrl, insert, delete, capital/capslock, lalt/alt, rshift, rcontrol, minus, equals, lbracket, rbracket, backslash, semicolon, apostrophe, comma, period, slash or /, grave/backquote or the backtick, numpad0–numpad9 and numpad followed by multiply, add, subtract, decimal or divide.
 
@@ -148,6 +153,7 @@ The functions down to `race.world` are limited to the named resources. The rest 
 |---|---|---|---|
 | `voice.wideband` | none | Void. Windows `voice` only; flags wideband support. | `voice.wideband()` |
 | `voice.settings` | none | Void. Windows `voice` only; opens settings. | `voice.settings()` |
+| `voice.talking` | `id?` | Windows `voice` only. Boolean: that player (yourself without `id`) talked a moment ago; false for someone you muted or without voice. | `voice.talking(3)` |
 | `voice.mutes` | none | Windows `roster` only. Sorted muted ID list, nil without voice. | `voice.mutes()` |
 | `voice.mute` | `id, muted` | Windows `roster` only. Boolean success; requires voice and a player in view. Session only. | `voice.mute(id, true)` |
 | `chat.show_ids` | none | Only `chat`. Boolean: the player ticked Settings > Players > Show player IDs in chat. Read it each draw; older games lack it. | `chat.show_ids()` |
@@ -190,9 +196,13 @@ Register host events with `on`. Handler results are ignored except for `impact`.
 | `resource_stopping` | none | Both, own VM before removal, including normal whole-server shutdown. Send final saves directly from this handler; do not wait for answers or start a thread. | `on("resource_stopping", fn)` |
 | `player_joined` | `p` | Server player without position; client `{id,name}` entering view. | `on("player_joined", function(p) print(p.id) end)` |
 | `player_left` | `p` | Similar departure record, not a final position. Client visibility changes need not be disconnects. | `on("player_left", function(p) print(p.id) end)` |
+| `player_died` | `p, death` | Server: any player, when their game says they died. Client: other players only (the server does not send a player their own death). `death` is `{weapon, killer}`: `weapon` a numeric hash or 0 (may lose precision), `killer` the id of another player who is still in, absent otherwise. Notification only. | `on("player_died", function(p, death) print(p.id, death.killer) end)` |
+| `player_respawned` | `p` | Same sides and limits as `player_died`, when their game says they are back on their feet. | `on("player_respawned", function(p) print(p.id) end)` |
 | `tick` | none | Client frames, not a fixed rate. Use timers on the server. | `on("tick", fn)` |
 | `server_notice` | `text` | Client receives a server notice line. | `on("server_notice", print)` |
 | `impact` | `from, hit` | Server before forwarding an impact on another owner's entity. Return false to veto promptly; do not delay. | `on("impact", function(from, hit) if hit.kind=="push" then return false end end)` |
+
+The game of the player who died reports `death.killer` and `death.weapon`, so treat them as a claim, not proof: check them against what the server knows before it counts for anything. A message from a connection the server no longer counts as the player's raises no event. The server passes on only a change of state and limits how often a player's deaths are passed on (a burst of 4, then one every 0.5 s), and a respawn follows every death it passed on while the player stays connected (a player who leaves raises `player_left`; one who reconnects raises `player_joined` again), so a repeated death or a respawn from a player who is not dead raises nothing. `p` is as in `player_joined`.
 
 `hit.target` is `{player=id}` or `{object=obj}`. Fields: `kind`, `damage`, `weapon` (numeric hash or 0, may lose precision), `bone` (unknown −1), `at` and `impulse` (three-number arrays), `ragdoll`. Server range checks by kind: melee/push 12 m, vehicle 40 m, explosion 60 m, bullet/other 300 m. See [protocol](../../crates/larp-net/src/proto.rs) and [server](../../crates/larp-net/src/server.rs).
 
@@ -208,6 +218,8 @@ These are conventions, not extra VM functions. They depend on the [shipped resou
 | `peds:open` | `src, ticket` | Server. Positive connected source; one decimal ticket string (1-9 digits); one response per 0.5 seconds per player. |
 | `menu_select` | `id` | Client local, only to the page owner. Visibility never authorises gameplay. | `on("menu_select", print)` |
 | `peds:pages` | `ticket, flags` | Client. One matching receipt within 3.5 seconds per open. Boolean true exposes a known local shortcut. Ignore late or duplicate replies. Never use this as shared authority. |
+| `voice:join` | `id, channel` | Server, from another server script's `emit` (handled by `voice`). Same as `voice.join`. A player's client cannot send it: `on` hears server scripts only. | `emit("voice:join", id, 3)` |
+| `voice:leave` | `id, channel` | Server, as above. Same as `voice.leave`. | `emit("voice:leave", id, 3)` |
 | `save:hello` | `src` | Server. Requests free-roam restore, zone 0 only. | `net.on("save:hello", fn)` |
 | `save:restore` | `saved` | Client. `{x,y,z,ped}` (ped optional) or false. | `net.on("save:restore", fn)` |
 | `save:ped` | `src, ped` | Server. Marks ready; up to 16 hex digits or clears saved model. | `net.on("save:ped", fn)` |

@@ -140,6 +140,17 @@ pub trait Scripts: Send + Sync {
     fn impact(&self, from: u32, impact: Impact, verdict: tokio::sync::oneshot::Sender<bool>) {
         let _ = (from, impact, verdict.send(true));
     }
+    /// Player `player` died. `killer` is who their game says did it: a player
+    /// who is still in and not themselves, else `None`. Their game reports it,
+    /// so it is no proof. Not called for a message from a connection that has
+    /// been replaced.
+    fn died(&self, player: &PlayerInfo, killer: Option<u32>, weapon: u64) {
+        let _ = (player, killer, weapon);
+    }
+    /// Player `player` is back on their feet (same terms as [`Scripts::died`]).
+    fn respawned(&self, player: &PlayerInfo) {
+        let _ = player;
+    }
 }
 
 /// How long an impact waits for the resources' verdict.
@@ -297,6 +308,8 @@ struct Peer {
     radio_sent: Option<(Instant, u32)>,
     voice_mode: u8,
     voice_wideband: bool,
+    /// The voice channels a resource put them on, at most [`VOICE_CHANNELS`].
+    voice_channels: Vec<u32>,
     /// Whom they hear talking: who, when last, how far.
     voice_heard: Vec<(u32, Instant, f32)>,
     /// What goes to them of what is near, and how often.
@@ -337,6 +350,25 @@ const VOICE_PER_SECOND: u32 = 60;
 const RADIO_PER_SECOND: u32 = 24;
 /// The most talkers a player is sent at once: the nearest.
 const VOICE_TALKERS: usize = 8;
+/// The most voice channels one player may be on.
+const VOICE_CHANNELS: usize = 8;
+
+/// Whether a listener, who hears `heard` (who, when last, how far), takes
+/// talker `id` at `far` metres: while it has fewer than [`VOICE_TALKERS`]
+/// talkers, or the talker is nearer than the farthest of them, which it drops.
+/// Who is on a channel makes no difference: the nearest are heard first.
+fn take_talker_slot(heard: &mut Vec<(u32, Instant, f32)>, id: u32, far: f32, now: Instant) -> bool {
+    heard.retain(|(who, last, _)| *who != id && now.duration_since(*last).as_secs() < 1);
+    if heard.len() >= VOICE_TALKERS {
+        let Some(farthest) = (0..heard.len()).max_by(|&a, &b| heard[a].2.total_cmp(&heard[b].2)) else { return false };
+        if heard[farthest].2 <= far {
+            return false;
+        }
+        heard.remove(farthest);
+    }
+    heard.push((id, now, far));
+    true
+}
 
 #[derive(Default, Debug, PartialEq)]
 struct ObjectWindow {
@@ -657,7 +689,7 @@ impl Hub {
 
     /// Who gets a body pose, come now, of `thing` at `at` (player `but`, or a
     /// ped they run).
-    fn pose_audience(&mut self, thing: Thing, at: [f32; 3], but: u32) -> Vec<Outbox> {
+    fn pose_audience(&mut self, thing: Thing, at: [f32; 3], but: u32) -> Vec<(Outbox, bool)> {
         let (zone, now) = (self.zone_of(but), Instant::now());
         self.rank_feeds(now);
         self.peers
@@ -665,7 +697,7 @@ impl Hub {
             .filter(|(id, p)| **id != but && p.zone == zone)
             .filter_map(|(_, p)| {
                 let d = p.pos.map(|q| dist(q, at));
-                p.feed.pose(thing, d, now).then(|| p.out.clone())
+                p.feed.pose(thing, d, now).then(|| (p.out.clone(), p.mod_bits & crate::world::COMPACT_POSE != 0))
             })
             .collect()
     }
@@ -674,7 +706,7 @@ impl Hub {
     /// object they run): the others in their zone within [`RELEVANT`] (and
     /// those whose place isn't known yet), each as often as their feed has it.
     /// `changed`: it says more than a new place. `everyone`: however far.
-    fn state_audience(&mut self, thing: Thing, at: [f32; 3], but: u32, changed: bool, everyone: bool) -> Vec<Outbox> {
+    fn state_audience(&mut self, thing: Thing, at: [f32; 3], but: u32, changed: bool, everyone: bool) -> Vec<(Outbox, bool)> {
         let (zone, now) = (self.zone_of(but), Instant::now());
         self.rank_feeds(now);
         let (street, vehicle) = match thing {
@@ -689,14 +721,16 @@ impl Hub {
                 // A car they ride in: all of it, always.
                 let riding = subscribed_passenger(vehicle, p.seat_parent, p.passenger_at);
                 let near = p.pos.is_none_or(|q| dist(q, at) <= RELEVANT);
-                (riding || everyone || (near && p.feed.state(thing, changed, now))).then(|| p.out.clone())
+                (riding || everyone || (near && p.feed.state(thing, changed, now)))
+                    .then(|| (p.out.clone(), p.mod_bits & crate::world::COMPACT_STATE != 0))
             })
             .collect()
     }
 
-    /// Who gets a voice frame of player `id`: those in its zone within
-    /// [`VOICE_RANGE`], each hearing at most [`VOICE_TALKERS`], the nearest.
-    /// None for one who sends too fast or has not said where they are.
+    /// Who gets a voice frame of player `id`: those in its zone within its
+    /// range or on one of its voice channels, each hearing at most
+    /// [`VOICE_TALKERS`], the nearest. None for one who sends too fast or
+    /// has not said where they are (nor does a listener who has not).
     fn listeners(&mut self, id: u32, now: Instant) -> Vec<(quinn::Connection, bool)> {
         let Some(policy) = self.voice_policy else { return Vec::new() };
         let Some(talker) = self.peers.get_mut(&id) else { return Vec::new() };
@@ -710,23 +744,19 @@ impl Hub {
         if count > VOICE_PER_SECOND {
             return Vec::new();
         }
+        let channels = talker.voice_channels.clone();
         let mut out = Vec::new();
         for (other, p) in self.peers.iter_mut() {
             let Some(far) = p.pos.map(|q| dist(q, at)) else { continue };
-            if *other == id || p.zone != zone || !far.is_finite() || far > range {
+            // On a channel they hear however far, but still in the zone: the
+            // players a client knows of are those of its zone.
+            let on_channel = p.voice_channels.iter().any(|c| channels.contains(c));
+            if *other == id || p.zone != zone || !far.is_finite() || (far > range && !on_channel) {
                 continue;
             }
-            let heard = &mut p.voice_heard;
-            heard.retain(|(who, last, _)| *who != id && now.duration_since(*last).as_secs() < 1);
-            if heard.len() >= VOICE_TALKERS {
-                let Some(farthest) = (0..heard.len()).max_by(|&a, &b| heard[a].2.total_cmp(&heard[b].2)) else { continue };
-                if heard[farthest].2 <= far {
-                    continue;
-                }
-                heard.remove(farthest);
+            if take_talker_slot(&mut p.voice_heard, id, far, now) {
+                out.push((p.conn.clone(), p.voice_wideband));
             }
-            heard.push((id, now, far));
-            out.push((p.conn.clone(), p.voice_wideband));
         }
         out
     }
@@ -789,7 +819,7 @@ impl Hub {
 
     /// Who gets player `id`'s state: the [`Self::state_audience`], and once in
     /// [`FAR_EVERY`] everyone in the zone.
-    fn hearing(&mut self, state: &PlayerState, id: u32) -> Vec<Outbox> {
+    fn hearing(&mut self, state: &PlayerState, id: u32) -> Vec<(Outbox, bool)> {
         let Some(p) = self.peers.get_mut(&id) else { return Vec::new() };
         let everyone = p.far_sent.is_none_or(|t| t.elapsed() >= FAR_EVERY);
         if everyone {
@@ -1145,7 +1175,30 @@ impl Handle {
             peer.voice_mode = 1;
             peer.voice_sent = None;
             peer.voice_heard.clear();
+            peer.voice_channels.clear();
         }
+    }
+
+    /// Puts player `id` on voice channel `channel`, whose members hear one
+    /// another in a zone, however far apart. Whether they are on it: false
+    /// for no player, no voice policy, or [`VOICE_CHANNELS`] already.
+    pub fn join_voice_channel(&self, id: u32, channel: u32) -> bool {
+        let mut h = hub(&self.hub);
+        if h.voice_policy.is_none() { return false }
+        let Some(peer) = h.peers.get_mut(&id) else { return false };
+        if peer.voice_channels.contains(&channel) { return true }
+        if peer.voice_channels.len() >= VOICE_CHANNELS { return false }
+        peer.voice_channels.push(channel);
+        true
+    }
+
+    /// Takes player `id` off voice channel `channel`. Whether they were on it.
+    pub fn leave_voice_channel(&self, id: u32, channel: u32) -> bool {
+        let mut h = hub(&self.hub);
+        let Some(peer) = h.peers.get_mut(&id) else { return false };
+        let before = peer.voice_channels.len();
+        peer.voice_channels.retain(|c| *c != channel);
+        peer.voice_channels.len() != before
     }
 
     /// Players may select a mode, never supply their own distance.
@@ -1656,11 +1709,77 @@ impl Allowance {
     }
 }
 
-// Audience selection updates the relay even when nobody listens.
-fn relay_to<T>(audience: Vec<T>, encode: impl FnOnce() -> Vec<u8>, send: impl Fn(T, bytes::Bytes)) {
+/// How many deaths one player's resources hear of: a burst, then a slow trickle.
+const DEATH_LIMIT: Limit = Limit { burst: 4.0, every: Duration::from_millis(500) };
+
+/// Which deaths and respawns of one player the resources are told of. Only a
+/// change of state is passed on, and a death only within [`DEATH_LIMIT`]. While
+/// the player stays connected, a respawn follows every death that was passed on
+/// and never anything else, so the resources never think a connected player is
+/// still dead.
+struct Deaths {
+    told: bool,
+    allowance: Allowance,
+}
+
+impl Deaths {
+    fn new() -> Self {
+        Deaths { told: false, allowance: Allowance::new(Some(DEATH_LIMIT)) }
+    }
+
+    /// Whether the resources hear of this death.
+    fn died(&mut self) -> bool {
+        if self.told || !self.allowance.take() {
+            return false;
+        }
+        self.told = true;
+        true
+    }
+
+    /// Whether the resources hear of this respawn.
+    fn respawned(&mut self) -> bool {
+        std::mem::take(&mut self.told)
+    }
+}
+
+#[test]
+fn deaths_told_in_pairs_and_within_the_limit() {
+    let mut d = Deaths::new();
+    // A normal death and respawn both arrive.
+    assert!(d.died());
+    assert!(d.respawned());
+    // A respawn of a death nobody was told of, and a repeated death, are no change.
+    assert!(!d.respawned());
+    assert!(d.died());
+    assert!(!d.died());
+    assert!(d.respawned());
+    assert!(!d.respawned());
+    // A flood of deaths and respawns: only the burst is told, and every death told gets its respawn.
+    let mut d = Deaths::new();
+    let (mut deaths, mut respawns) = (0, 0);
+    for _ in 0..1000 {
+        deaths += d.died() as u32;
+        respawns += d.respawned() as u32;
+    }
+    assert!((DEATH_LIMIT.burst as u32..=DEATH_LIMIT.burst as u32 + 1).contains(&deaths), "{deaths}");
+    assert_eq!(deaths, respawns);
+    // Out of allowance, a death is not told, so its respawn is not either.
+    let mut d = Deaths::new();
+    d.allowance.left = 0.0;
+    assert!(!d.died());
+    assert!(!d.respawned());
+}
+
+// Audience selection updates the relay even when nobody listens. Each peer is
+// marked if it takes compact states; both forms are made at most once.
+fn relay_to<T>(audience: Vec<(T, bool)>, encode: impl FnOnce() -> Vec<u8>, send: impl Fn(T, bytes::Bytes)) {
     if audience.is_empty() { return; }
     let bytes = bytes::Bytes::from(encode());
-    for peer in audience { send(peer, bytes.clone()); }
+    let compact = audience.iter().any(|(_, compact)| *compact)
+        .then(|| crate::compact_state::pack(&bytes)).flatten().map(bytes::Bytes::from);
+    for (peer, wants) in audience {
+        send(peer, if wants { compact.as_ref().unwrap_or(&bytes).clone() } else { bytes.clone() });
+    }
 }
 
 #[test]
@@ -1668,14 +1787,43 @@ fn relay_encodes_once_only_with_listeners() {
     use std::cell::Cell;
     let count = Cell::new(0);
     let encode = || { count.set(count.get() + 1); vec![42] };
-    relay_to(Vec::<u8>::new(), encode, |_, _| unreachable!());
+    relay_to(Vec::<(u8, bool)>::new(), encode, |_, _| unreachable!());
     assert_eq!(count.get(), 0);
     let sum = Cell::new(0);
-    relay_to(vec![1, 2], encode, |id, bytes| {
+    relay_to(vec![(1, false), (2, true)], encode, |id, bytes| {
+        // Not a state: compact peers get it as it is.
         assert_eq!(bytes.as_ref(), &[42]);
         sum.set(sum.get() + id);
     });
     assert_eq!((count.get(), sum.get()), (1, 3));
+    let state = Datagram::State { from: 3, state: PlayerState { model: 1, seat: crate::NO_SEAT, ..Default::default() } };
+    relay_to(vec![(false, false), (true, true)], || state.encode(), |compact, bytes| {
+        assert_eq!(bytes.len() < state.encode().len(), compact);
+        let legacy = crate::compact_state::unpack(&bytes).unwrap_or(bytes.to_vec());
+        assert_eq!(Datagram::decode(&legacy), Some(state));
+    });
+}
+
+#[test]
+fn a_listener_hears_the_nearest_talkers_whoever_they_are() {
+    let now = Instant::now();
+    let mut heard = Vec::new();
+    for id in 1..=VOICE_TALKERS as u32 {
+        assert!(take_talker_slot(&mut heard, id, id as f32, now), "talker {id} fits");
+    }
+    // A far talker (on a channel, say) does not displace anyone nearer.
+    assert!(!take_talker_slot(&mut heard, 99, 500.0, now));
+    assert_eq!(heard.len(), VOICE_TALKERS);
+    // A nearer one takes the place of the farthest.
+    assert!(take_talker_slot(&mut heard, 98, 0.5, now));
+    assert!(heard.iter().all(|(id, ..)| *id != VOICE_TALKERS as u32));
+    // The same talker's next frame keeps its one place.
+    assert!(take_talker_slot(&mut heard, 98, 0.6, now));
+    assert_eq!(heard.iter().filter(|(id, ..)| *id == 98).count(), 1);
+    // A talker silent for a second makes room.
+    let later = now + Duration::from_millis(1100);
+    assert!(take_talker_slot(&mut heard, 99, 500.0, later));
+    assert_eq!(heard.len(), 1);
 }
 
 fn send_to(shared: &Shared, to: u32, msg: ServerMsg) -> bool {
@@ -2212,6 +2360,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
             radio_sent: None,
             voice_mode: 1,
             voice_wideband:false,
+            voice_channels: Vec::new(),
             voice_heard: Vec::new(),
             feed: Feed::default(),
             out: Outbox::new(conn.clone(), GATHER),
@@ -2323,6 +2472,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
     let mut actions = Allowance::new(Some(Limit { burst: 3.0, every: Duration::from_millis(500) }));
     let mut samples = Allowance::new(Some(Limit { burst: 2.0, every: Duration::from_millis(200) }));
     let mut looks = Allowance::new(Some(Limit { burst: 8.0, every: Duration::from_millis(250) }));
+    let mut deaths = Deaths::new();
     // Each resource asked for on this connection: the hash of it, how often.
     let mut answered: std::collections::HashMap<String, (String, u8)> = Default::default();
     // When their game last moved, and when anything last came: the network side
@@ -2533,12 +2683,21 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                         let mut h = hub(&shared);
                         if !h.reset_things(id, session, false) { continue; }
                         h.tell_zone(h.zone_of(id), id, &ServerMsg::Died { id, killer, weapon });
+                        // The resources hear of it without the hub's lock.
+                        // Only a real change of state, within the limit, goes on to them.
+                        let heard = h.scripts.clone().filter(|_| deaths.died());
+                        drop(h);
+                        if let Some(s) = heard { s.died(&me, killer, weapon); }
                     }
                     ClientMsg::Respawned => {
                         log(format!("#{id} respawned"));
                         let mut h = hub(&shared);
                         if !h.reset_things(id, session, true) { continue; }
                         h.tell_zone(h.zone_of(id), id, &ServerMsg::Respawned { id });
+                        // Only after a death they were told of.
+                        let heard = h.scripts.clone().filter(|_| deaths.respawned());
+                        drop(h);
+                        if let Some(s) = heard { s.respawned(&me); }
                     }
                     m @ (ClientMsg::Spawn { .. } | ClientMsg::Share { .. } | ClientMsg::Take { .. } | ClientMsg::Remove { .. }) => {
                         let (said, _) = object_msg(&shared, id, m);
@@ -2573,6 +2732,8 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                             bytes::Bytes::from(crate::proto::encode_voice(id, seq, prefix)));
                         for (c, wideband) in others {
                             let packet = if wideband { &out } else { legacy.as_ref().unwrap_or(&out) };
+                            #[cfg(test)]
+                            crowd_meter::note(None,packet);
                             let _ = c.send_datagram(packet.clone());
                         }
                     }
@@ -2584,8 +2745,15 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                             let Some(at) = h.peers.get(&id).and_then(|p| p.pos) else { continue };
                             h.pose_audience(Thing::Player(id), at, id)
                         };
-                        relay_to(others, || crate::proto::encode_pose(id, seq, pose),
-                            |o, out| o.send(Kind::Pose(Thing::Player(id)), out));
+                        if others.is_empty() { continue; }
+                        let original = bytes::Bytes::from(crate::proto::encode_pose(id, seq, pose));
+                        let compact = if others.iter().any(|(_, enabled)| *enabled) {
+                            crate::compact_pose::pack(&original)
+                        } else { None };
+                        for (o, enabled) in others {
+                            let packet = if enabled { compact.as_ref().unwrap_or(&original) } else { &original };
+                            o.send(Kind::Pose(Thing::Player(id)), packet.clone());
+                        }
                     }
                 }
                 Ok(bytes) if crate::proto::decode_object_pose(&bytes).is_some() => {
@@ -2599,7 +2767,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                                 else { continue };
                             h.pose_audience(Thing::Object(oid), at, id)
                         };
-                        for o in others {
+                        for (o, _) in others {
                             o.send(Kind::Pose(Thing::Object(oid)), bytes.clone());
                         }
                     }
@@ -3009,3 +3177,7 @@ fn reusing_the_same_id_cannot_pass_a_scene_to_another_identity() {
     assert_eq!(join_zone("replacement", held), 0);
     assert_eq!(join_zone("original", None), 0);
 }
+
+#[cfg(test)]
+#[path = "crowd_meter.rs"]
+pub(crate) mod crowd_meter;

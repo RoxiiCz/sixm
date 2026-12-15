@@ -15,6 +15,8 @@
 #[allow(dead_code)]
 mod ambient_registry;
 pub mod client;
+mod compact_pose;
+mod compact_state;
 mod feed;
 pub mod fluxer;
 pub mod identity;
@@ -45,6 +47,8 @@ pub use proto::{Bundle, DriverInputs, EntityRef, Impact, ImpactKind, MAX_POSE, M
 pub enum Error {
     #[error("{0}")]
     Io(String),
+    #[error("This system's network refused SixM's socket: {0}")]
+    SocketSetup(#[source] std::io::Error),
     #[error("tls: {0}")]
     Tls(String),
     #[error("key: {0}")]
@@ -71,6 +75,15 @@ mod tests {
                 return v;
             }
             std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Waits until `ok`, 10 s at most.
+    fn until(mut ok: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !ok() {
+            assert!(Instant::now() < end, "never happened");
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -454,6 +467,92 @@ mod tests {
         drop(server);
     }
 
+    /// Voice channels carry a talker to their members in the zone whatever
+    /// the distance, once each, and to no one else.
+    #[test]
+    fn voice_channels_reach_far_members_of_the_zone() {
+        let (_rt, server, addr) = serve();
+        let handle = server.handle();
+        let join = |name: &str, x: Option<f32>| {
+            let c = Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();
+            let id = id_of(&c);
+            if let Some(x) = x {
+                c.send_state(PlayerState { seq: 1, pos: [x, 0.0, 0.0], ..PlayerState::default() });
+                until(|| handle.player(id).is_some_and(|p| p.1.is_some()));
+            }
+            (c, id)
+        };
+        // Waits for `n` voice frames at `c` and gives them, 10 s at most.
+        let hear = |c: &Client, n: usize| {
+            let mut got = Vec::new();
+            until(|| { got.extend(c.take_voice()); got.len() >= n });
+            got
+        };
+        let ((talker, a), (near, n), (far, f)) = (join("a", Some(0.0)), join("near", Some(10.0)), join("far", Some(100.0)));
+        let ((other_zone, z), (unplaced, u), (stranger, s)) =
+            (join("zoned", Some(5.0)), join("unplaced", None), join("stranger", Some(100.0)));
+        assert!(!handle.join_voice_channel(a, 1), "no voice policy, no channels");
+        handle.set_voice_policy(server::VoicePolicy::new(8.0, 30.0, 60.0));
+        until(|| handle.set_zone(z, 5));
+        other_zone.send_state(PlayerState { seq: 2, pos: [5.0, 0.0, 0.0], ..PlayerState::default() });
+        until(|| handle.zone(z) == Some(5) && handle.player(z).is_some_and(|p| p.1.is_some()));
+        assert!(!handle.join_voice_channel(404, 1), "a player who is not here cannot join");
+        for id in [a, f, z, u] {
+            assert!(handle.join_voice_channel(id, 1));
+        }
+        assert!(handle.join_voice_channel(a, 1), "joining again is a no-op");
+
+        // Nobody has said where `mute` is: they reach no one, channel or not.
+        let (mute, m) = join("mute", None);
+        assert!(handle.join_voice_channel(m, 1));
+        mute.send_voice(1, vec![1]);
+        talker.send_voice(2, vec![2]);
+        let heard = hear(&far, 1);
+        assert_eq!((heard.len(), heard[0].0, heard[0].1), (1, a, 2), "only the talker with a place is heard");
+
+        // The channel reaches the far member and the near one (in range, not on it) alike.
+        let heard = hear(&near, 1);
+        assert_eq!((heard[0].0, heard[0].1), (a, 2));
+        // The member in range who is on it too hears a frame once, not twice.
+        assert!(handle.join_voice_channel(n, 1));
+        talker.send_voice(3, vec![3]);
+        talker.send_voice(4, vec![4]);
+        assert_eq!(hear(&far, 2).iter().map(|v| v.1).collect::<Vec<_>>(), [3, 4]);
+        assert_eq!(hear(&near, 2).iter().map(|v| v.1).collect::<Vec<_>>(), [3, 4]);
+        // The other zone, the player with no place, the stranger off the channel and the talker hear nothing.
+        assert!(other_zone.take_voice().is_empty() && unplaced.take_voice().is_empty());
+        assert!(stranger.take_voice().is_empty() && talker.take_voice().is_empty());
+
+        // Their range mode makes no difference to the channel.
+        assert_eq!(handle.set_voice_mode(a, 0), Some(8.0));
+        talker.send_voice(5, vec![5]);
+        assert_eq!(hear(&far, 1)[0].1, 5);
+        assert_eq!(hear(&near, 1)[0].1, 5, "10 m is out of whisper range, but they share the channel");
+
+        // Leaving ends it, for that player only.
+        assert!(handle.leave_voice_channel(f, 1) && !handle.leave_voice_channel(f, 1));
+        assert!(!handle.leave_voice_channel(404, 1));
+        talker.send_voice(6, vec![6]);
+        assert_eq!(hear(&near, 1)[0].1, 6);
+        assert!(far.take_voice().is_empty());
+        assert!(handle.join_voice_channel(f, 1));
+
+        // A player is on 8 channels at most; joining one they are on still works.
+        for channel in 10..17 {
+            assert!(handle.join_voice_channel(f, channel));
+        }
+        assert!(!handle.join_voice_channel(f, 17) && handle.join_voice_channel(f, 10));
+
+        // Stopping or restarting voice clears every channel.
+        handle.set_voice_policy(server::VoicePolicy::new(8.0, 30.0, 60.0));
+        assert_eq!(handle.set_voice_mode(a, 1), Some(30.0));
+        talker.send_voice(7, vec![7]);
+        assert_eq!(hear(&near, 1)[0].1, 7);
+        assert!(far.take_voice().is_empty(), "the channel was cleared");
+        assert!(!handle.leave_voice_channel(f, 1));
+        drop((mute, stranger, s));
+    }
+
     /// Reliable messages stay whole while datagrams pour in both ways: the
     /// streams' readers must not be dropped mid-message by `select!` (once
     /// they were, and a body was read as a length: "a message of 578036347
@@ -734,7 +833,7 @@ mod tests {
         let about = nearby::About::default();
         about.set(&[(list::Listing { name: "mine".into(), fingerprint: server.fingerprint.clone(), ..Default::default() }, "k".into())], port);
         about.known_as("192.0.2.50:30120");
-        assert!(rt.block_on(nearby::answer([0, 0, 0, 0].into(), about)));
+        assert!(rt.block_on(nearby::answer(std::net::Ipv4Addr::LOCALHOST.into(), about)));
         // 192.0.2.0/24 is for documentation: no one is ever there.
         let began = Instant::now();
         let listed = Client::connect_pinned("192.0.2.50:30120", "host", Identity::generate().unwrap(), Some(&server.fingerprint)).unwrap();
@@ -813,6 +912,100 @@ mod tests {
         assert!(!rest.iter().any(|e| matches!(e, Event::Impact { .. })), "c was not hit");
         assert!(!a.events().iter().any(|e| matches!(e, Event::Melee { .. })), "a doesn't get its own swings");
         drop((a, b, c, server));
+    }
+
+    /// The server's resources hear of every death and respawn, the dead player's
+    /// own included. The killer is only who is in and not the player themselves.
+    #[test]
+    fn resources_hear_of_deaths_and_respawns() {
+        #[derive(Default)]
+        struct Graves(std::sync::Mutex<Vec<String>>);
+        impl server::Scripts for Graves {
+            fn joined(&self, _: &PlayerInfo) {}
+            fn left(&self, _: &PlayerInfo) {}
+            fn event(&self, _: u32, _: String, _: Vec<serde_json::Value>) {}
+            fn command(&self, _: u32, _: String) {}
+            fn died(&self, player: &PlayerInfo, killer: Option<u32>, weapon: u64) {
+                self.0.lock().unwrap().push(format!("died {} {killer:?} {weapon}", player.id));
+            }
+            fn respawned(&self, player: &PlayerInfo) {
+                self.0.lock().unwrap().push(format!("respawned {}", player.id));
+            }
+        }
+        // What the scripts were told, once `n` things were.
+        let told = |g: &Graves, n: usize| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while g.0.lock().unwrap().len() < n && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            g.0.lock().unwrap().clone()
+        };
+        let (_rt, server, addr) = serve();
+        let graves = std::sync::Arc::new(Graves::default());
+        server.set_scripts(graves.clone());
+        let a = Client::connect(&addr, "a", Identity::generate().unwrap()).unwrap();
+        let b = Client::connect(&addr, "b", Identity::generate().unwrap()).unwrap();
+        let c = Client::connect(&addr, "c", Identity::generate().unwrap()).unwrap();
+        let (ia, ib) = (wait_for(&a, |v| v.players.len() == 2).id.unwrap(), wait_for(&b, |v| v.players.len() == 2).id.unwrap());
+        let ic = wait_for(&c, |v| v.players.len() == 2).id.unwrap();
+        b.died(Some(ia), 7);
+        b.respawned();
+        b.died(Some(ib), 0);
+        b.respawned();
+        b.died(Some(999), 0);
+        b.respawned();
+        // c leaves: a later report naming c as the killer names no one.
+        c.close();
+        event(&a, |e| matches!(e, Event::Left(id) if *id == ic)).expect("c left");
+        b.died(Some(ic), 9);
+        let all = [
+            format!("died {ib} Some({ia}) 7"), format!("respawned {ib}"),
+            format!("died {ib} None 0"), format!("respawned {ib}"),
+            format!("died {ib} None 0"), format!("respawned {ib}"),
+            format!("died {ib} None 9"),
+        ];
+        assert_eq!(told(&graves, all.len()), all);
+    }
+
+    /// Resources are told only of a change of state: a death while dead, and a
+    /// respawn when not dead, pass to the other players but not to them. A death
+    /// they were told of always gets its respawn.
+    #[test]
+    fn resources_hear_only_of_changes_of_state() {
+        #[derive(Default)]
+        struct Graves(std::sync::Mutex<Vec<String>>);
+        impl server::Scripts for Graves {
+            fn joined(&self, _: &PlayerInfo) {}
+            fn left(&self, _: &PlayerInfo) {}
+            fn event(&self, _: u32, _: String, _: Vec<serde_json::Value>) {}
+            fn command(&self, _: u32, _: String) {}
+            fn died(&self, _: &PlayerInfo, _: Option<u32>, weapon: u64) {
+                self.0.lock().unwrap().push(format!("died {weapon}"));
+            }
+            fn respawned(&self, _: &PlayerInfo) {
+                self.0.lock().unwrap().push("respawned".to_owned());
+            }
+        }
+        let (_rt, server, addr) = serve();
+        let graves = std::sync::Arc::new(Graves::default());
+        server.set_scripts(graves.clone());
+        let a = Client::connect(&addr, "a", Identity::generate().unwrap()).unwrap();
+        let b = Client::connect(&addr, "b", Identity::generate().unwrap()).unwrap();
+        wait_for(&a, |v| v.players.len() == 1);
+        wait_for(&b, |v| v.players.len() == 1);
+        // A respawn with no death, then a flood of the same death and the same respawn.
+        b.respawned();
+        for _ in 0..20 { b.died(None, 1); }
+        for _ in 0..20 { b.respawned(); }
+        b.died(None, 2);
+        b.respawned();
+        let all = ["died 1", "respawned", "died 2", "respawned"];
+        let until = Instant::now() + Duration::from_secs(10);
+        while graves.0.lock().unwrap().len() < all.len() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Anything extra would sit before the last pair, so the whole list is the check.
+        assert_eq!(*graves.0.lock().unwrap(), all);
     }
 
     /// Impacts go to the owner of what was hit (a player's ped, an object's

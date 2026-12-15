@@ -318,7 +318,8 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let (one, two) = (about("one", "a7"), about("two", "b8"));
         one.known_as("203.0.113.9:30120");
-        let any = IpAddr::from(Ipv4Addr::UNSPECIFIED);
+        // Loopback only: this PC asks itself first, and a wider listener makes Windows prompt for the firewall.
+        let any = IpAddr::from(Ipv4Addr::LOCALHOST);
         let up = rt.block_on(async { (answer(any, one).await, answer(any, two).await) });
         assert_eq!(up, (true, true), "two on one PC");
         let began = Instant::now();

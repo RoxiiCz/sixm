@@ -10,7 +10,9 @@
 //!   the last [`KILL_WINDOW`]) as the killer, and our state carries
 //!   `flags::DEAD`: puppets of us die too. [`RESPAWN_AFTER`] later we
 //!   come back with `NETWORK_RESURRECT_LOCAL_PLAYER` where we died (or at
-//!   `mod sixm spawnpoint`), unless the game brought us back itself.
+//!   `mod sixm spawnpoint`), unless the game brought us back itself or a
+//!   resource holds the respawn (`health.hold`, for up to [`HOLD_LIMIT`]
+//!   after the death) or revives us first (`health.revive`).
 //! - **Swings.** When our player starts a melee attack we say so, with the
 //!   player whose puppet it is aimed at; every other game has our puppet
 //!   attack the same way (`TASK_MELEE`), so it fights back when we do. The
@@ -36,6 +38,8 @@ pub(crate) mod fall;
 /// A hit this long before our death makes its player the killer.
 pub const KILL_WINDOW: Duration = Duration::from_secs(10);
 pub const RESPAWN_AFTER: Duration = Duration::from_secs(5);
+/// A resource's hold keeps us down no longer than this after the death.
+pub const HOLD_LIMIT: Duration = Duration::from_secs(10 * 60);
 const CLOCK_SET_EVERY: Duration = Duration::from_secs(1);
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -133,6 +137,8 @@ struct Combat {
     /// The game's max wanted level before we set it to 0 (put back on disconnect).
     wanted_before: Option<i32>,
     health_trace: HealthTrace,
+    /// The resources that asked to keep us down (`health.hold`).
+    holds: Holds,
 }
 
 static COMBAT: Mutex<Combat> = Mutex::new(Combat {
@@ -159,6 +165,7 @@ static COMBAT: Mutex<Combat> = Mutex::new(Combat {
     ai_damage_off_at: None,
     wanted_before: None,
     health_trace: HealthTrace { previous: None, last_logged: None },
+    holds: Holds(Vec::new()),
 });
 
 fn combat() -> std::sync::MutexGuard<'static, Combat> {
@@ -188,6 +195,7 @@ pub fn reset() {
 /// come as before.
 pub fn disconnected(m: &Mod) {
     combat().swing_edge = SwingEdge::default();
+    combat().holds = Holds::default();
     if combat().weather.release() { world::set_weather(m, 0); }
     world::ai_melee_damage(m, None);
     crate::protection::drain(m);
@@ -196,6 +204,127 @@ pub fn disconnected(m: &Mod) {
         world::set_max_wanted(m, level);
     }
     combat().ai_damage_off_at = None;
+}
+
+/// The resources keeping our player down, each with the ped it asked for:
+/// a hold belongs to one character, and another resource's release leaves it.
+#[derive(Default)]
+struct Holds(Vec<(String, Guid)>);
+
+impl Holds {
+    fn set(&mut self, owner: &str, ped: Guid, on: bool) {
+        self.release(owner);
+        if on {
+            self.0.push((owner.to_owned(), ped));
+        }
+    }
+    fn release(&mut self, owner: &str) -> bool {
+        let before = self.0.len();
+        self.0.retain(|(o, _)| o != owner);
+        self.0.len() != before
+    }
+    /// A different ped is a different character: its holds are over.
+    fn keep_only(&mut self, ped: Guid) {
+        self.0.retain(|(_, p)| *p == ped);
+    }
+    fn any(&self) -> bool {
+        !self.0.is_empty()
+    }
+}
+
+/// Whether the automatic respawn comes now: `since` the death, with a hold
+/// in place or not. A hold never keeps us down past [`HOLD_LIMIT`].
+fn respawn_due(since: Duration, held: bool) -> bool {
+    since >= RESPAWN_AFTER && (!held || since >= HOLD_LIMIT)
+}
+
+/// Whether a script may bring us back now: only from a death, in free roam,
+/// and not under a race's lock (the race puts its own racers back).
+fn revive_allowed(dead: bool, free_roam: bool, racing: bool) -> bool {
+    dead && free_roam && !racing
+}
+
+/// Whether a script may change our health now: in free roam and not in a
+/// race; the dead are revived (`health.revive`), not healed.
+fn set_allowed(health: i32, dead: bool, free_roam: bool, racing: bool) -> bool {
+    free_roam && !racing && (health == 0 || !dead)
+}
+
+/// The health `health.set` asks the game for: `health`, capped at the ped's
+/// `max`. None when the maximum could not be read (or is not above 0): the
+/// cap cannot be kept, so nothing is set.
+fn capped_health(health: i32, max: Option<i32>) -> Option<i32> {
+    max.filter(|m| *m > 0).map(|m| health.min(m))
+}
+
+/// `health.hold(on)` for `owner`: keep us down after a death, or let go.
+/// False when there is no player ped to hold it for.
+pub fn hold(m: &Mod, owner: &str, on: bool) -> bool {
+    let Some(ped) = game::player_ped(m) else {
+        return false;
+    };
+    combat().holds.set(owner, ped, on);
+    true
+}
+
+/// A resource stopped, failed to start, or unloaded: its hold goes.
+pub fn release_hold(owner: &str) {
+    combat().holds.release(owner);
+}
+
+/// Whether `owner` holds the respawn now.
+#[cfg(test)]
+pub fn holding(owner: &str) -> bool {
+    combat().holds.0.iter().any(|(o, _)| o == owner)
+}
+
+#[cfg(test)]
+pub(crate) fn hold_for_test(owner: &str, ped: Guid) {
+    combat().holds.set(owner, ped, true);
+}
+
+/// `health.set(health)`: our player's health to `health`, up to the ped's
+/// maximum. Zero kills, and the death is told in the usual way. Returns the
+/// health read back, or None when refused or when the ped's maximum cannot be
+/// read (the cap could not be kept).
+pub fn set_health(m: &Mod, health: i32) -> Option<i32> {
+    let ped = game::player_ped(m)?;
+    let dead = life_sample(m, ped, game::health(m, ped)) == Some(true);
+    let (free, racing) = (crate::story::free(m), crate::race::current_lock().is_some());
+    if !set_allowed(health, dead, free, racing) {
+        return None;
+    }
+    let wanted = capped_health(health, world::max_health(m, ped))?;
+    world::set_health(m, ped, wanted)?;
+    game::health(m, ped)
+}
+
+/// `health.revive(at?)`: brings our player back from a death, where we lie
+/// or at `at`, with full health. The next tick sees us alive and tells the
+/// server once, as it does for any respawn. False when refused or it did
+/// not take.
+pub fn revive(m: &Mod, at: Option<Vector3>) -> bool {
+    let Some(ped) = game::player_ped(m) else {
+        return false;
+    };
+    let dead = life_sample(m, ped, game::health(m, ped)) == Some(true);
+    let (free, racing) = (crate::story::free(m), crate::race::current_lock().is_some());
+    if !revive_allowed(dead, free, racing) {
+        return false;
+    }
+    let heading = world::heading(m, ped).unwrap_or(0.0);
+    let Some(at) = at.or_else(|| game::coords(m, ped)) else {
+        return false;
+    };
+    let called = world::resurrect(m, at, heading);
+    if let Some(max) = world::max_health(m, ped).filter(|h| *h > 0) {
+        world::set_health(m, ped, max);
+    }
+    let back = life_sample(m, ped, game::health(m, ped)) == Some(false);
+    m.log(&format!(
+        "combat: script revive at {at}: called {called}, alive {back}"
+    ));
+    back
 }
 
 pub fn set_spawn_point(m: &Mod, what: &str) -> Result<String, String> {
@@ -347,6 +476,68 @@ fn owner_death_requires_positive_evidence() {
     assert_eq!(owner_dead(Some(false),None), None);
 }
 
+#[test]
+fn a_hold_keeps_us_down_until_the_limit() {
+    let at = |s: u64| Duration::from_secs(s);
+    // No hold: the usual 5 s.
+    assert!(!respawn_due(at(4), false));
+    assert!(respawn_due(at(5), false));
+    // A hold waits, then the normal respawn comes.
+    assert!(!respawn_due(at(5), true));
+    assert!(!respawn_due(at(HOLD_LIMIT.as_secs() - 1), true));
+    assert!(respawn_due(HOLD_LIMIT, true));
+    assert!(respawn_due(HOLD_LIMIT + at(1), true));
+}
+
+#[test]
+fn one_resource_letting_go_leaves_the_others_hold() {
+    let (me, other) = (Guid { low: 1, high: 1 }, Guid { low: 2, high: 1 });
+    let mut h = Holds::default();
+    assert!(!h.any());
+    h.set("ems", me, true);
+    h.set("jail", me, true);
+    // Asking twice is one hold.
+    h.set("ems", me, true);
+    assert_eq!(h.0.len(), 2);
+    assert!(h.release("ems"));
+    assert!(h.any(), "jail still holds");
+    assert!(!h.release("ems"), "nothing left to release");
+    h.set("jail", me, false);
+    assert!(!h.any());
+    // A new character ends the holds of the old one.
+    h.set("ems", me, true);
+    h.set("jail", other, true);
+    h.keep_only(other);
+    assert_eq!(h.0, vec![("jail".to_owned(), other)]);
+}
+
+#[test]
+fn revive_and_set_refuse_where_they_would_fight_the_game() {
+    // Revive: dead, in free roam, no race.
+    assert!(revive_allowed(true, true, false));
+    assert!(!revive_allowed(false, true, false), "a living player");
+    assert!(!revive_allowed(true, false, false), "story or unknown");
+    assert!(!revive_allowed(true, true, true), "a race's own reset");
+    // Set: not in story or a race; the dead are only killed again, not healed.
+    assert!(set_allowed(50, false, true, false));
+    assert!(set_allowed(0, false, true, false), "zero is a kill");
+    assert!(set_allowed(0, true, true, false));
+    assert!(!set_allowed(50, true, true, false), "revive instead");
+    assert!(!set_allowed(50, false, false, false));
+    assert!(!set_allowed(50, false, true, true));
+}
+
+#[test]
+fn set_health_keeps_the_cap_or_sets_nothing() {
+    assert_eq!(capped_health(50, Some(200)), Some(50));
+    assert_eq!(capped_health(100_000, Some(200)), Some(200), "capped");
+    assert_eq!(capped_health(0, Some(200)), Some(0), "zero is a kill");
+    // The maximum could not be read: no number is set unchecked.
+    assert_eq!(capped_health(50, None), None);
+    assert_eq!(capped_health(50, Some(0)), None);
+    assert_eq!(capped_health(0, None), None);
+}
+
 /// Every tick while connected: deaths, respawns, the world.
 pub fn tick(m: &Mod, client: &Client, view: &View) -> Option<Guid> {
     let player = game::player_ped(m)?;
@@ -357,9 +548,11 @@ pub fn tick(m: &Mod, client: &Client, view: &View) -> Option<Guid> {
     }).flatten();
     let story = life == Some(true) && crate::story::active(m);
     let mut c = combat();
+    c.holds.keep_only(player);
     let impacts = c.hits_taken;
     let health_loss = c.health_trace.sample(Instant::now(), player, hp, impacts);
     let was_dead = c.dead.is_some();
+    let respawn = c.dead.is_some_and(|since| respawn_due(since.elapsed(), c.holds.any()));
     let dead_now = life.unwrap_or(was_dead);
     let mut notify = false;
     match (c.dead, dead_now) {
@@ -379,7 +572,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) -> Option<Guid> {
             m.log("combat: back (the game's own respawn)");
         }
         // In story mode the game handles our death.
-        (Some(since), true) if life == Some(true) && since.elapsed() >= RESPAWN_AFTER && !story => {
+        (Some(_), true) if life == Some(true) && respawn && !story => {
             let (at, heading) = c.spawn_point.or(c.died_at).unwrap_or((Vector3::new(0.0, 0.0, 0.0), 0.0));
             drop(c);
             let ok = world::resurrect(m, at, heading);

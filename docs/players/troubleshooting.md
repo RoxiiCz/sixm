@@ -36,7 +36,9 @@ Check F9 for the full reason after `refused:` or `disconnected:`. The
 browser shortens some reasons or shows an action instead. A refusal is not a timeout. Below, numbers, addresses
 and server-supplied details vary.
 
-If a browser join ends, select Join again after checking the cause. If an
+The browser closes when you select Join, and opens again with the reason
+if the join doesn't get through. If a browser join ends, select Join again
+after checking the cause. If an
 established connection drops, SixM may be trying again already. Check
 `players` in the console before rejoining. Use `disconnect` to stop retries.
 

@@ -153,6 +153,8 @@ impl Outbox {
                         let Some(next) = s.waiting.lock().unwrap_or_else(PoisonError::into_inner).take() else { break };
                         allowed.bytes -= next.len() as f64 + 30.0;
                         held += next.len() + 32;
+                        #[cfg(test)]
+                        if gather == GATHER { crate::server::crowd_meter::note(None, &next); }
                         let _ = conn.send_datagram(next);
                     }
                     left |= allowed.bytes <= 0.0 && !s.waiting.lock().unwrap_or_else(PoisonError::into_inner).items.is_empty();

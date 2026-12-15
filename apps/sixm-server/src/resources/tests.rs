@@ -132,7 +132,7 @@ fn voice_resource_controls_range_and_live_start_stop() {
     let opts = ServerOptions { bind:"127.0.0.1:0".parse().unwrap(), max_players:8, ..Default::default() };
     let server = rt.block_on(start(opts, |_| {})).unwrap();
     let host = Resources::start(&server, shipped(), Admins::default(), |l| eprintln!("{l}"));
-    assert!(host.console("resources").contains("voice 1.1: running, sent to players"));
+    assert!(host.console("resources").contains("voice 1.3: running, sent to players"));
     let join = |name, x| {
         let c = Client::connect(&server.addr.to_string(), name, Identity::generate().unwrap()).unwrap();
         let events = wait(&c, 350);
@@ -165,6 +165,79 @@ fn voice_resource_controls_range_and_live_start_stop() {
     a.send_voice(4, vec![0x61, 128]);
     let _ = wait(&b, 350);
     assert_eq!(b.take_voice().len(), 1);
+}
+
+/// Another resource puts players on a voice channel by event; a player's
+/// client cannot, and stopping voice clears the channels.
+#[test]
+fn another_resource_joins_players_to_voice_channels() {
+    let root = std::env::temp_dir().join(format!("sixm-voice-channels-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("voice")).unwrap();
+    std::fs::create_dir_all(root.join("radio")).unwrap();
+    std::fs::create_dir_all(root.join("voice/ui")).unwrap();
+    for file in ["resource.toml", "server.luau", "client.luau", "ui/index.html", "ui/voicemap.css", "ui/voicemap.js"] {
+        std::fs::copy(shipped().join("voice").join(file), root.join("voice").join(file)).unwrap();
+    }
+    std::fs::write(root.join("radio/resource.toml"), "server_scripts = [\"server.luau\"]\n").unwrap();
+    let script = "register_command(\"tune\", function(src, args) emit(\"voice:join\", src, tonumber(args[1])) end)\n\
+        register_command(\"untune\", function(src, args) emit(\"voice:leave\", src, tonumber(args[1])) end)\n";
+    std::fs::write(root.join("radio/server.luau"), script).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let l = log.clone();
+    let host = Resources::start(&server, root.clone(), Admins::default(), move |line| l.lock().unwrap().push(line));
+    assert!(host.console("resources").contains("radio") && host.console("resources").contains("voice"));
+    let join = |name: &str, x: f32| {
+        let c = Client::connect(&server.addr.to_string(), name, Identity::generate().unwrap()).unwrap();
+        until("joined", || c.view().id.is_some());
+        c.send_state(PlayerState { seq: 1, pos: [x, 0.0, 0.0], ..PlayerState::default() });
+        c
+    };
+    let (talker, far, near) = (join("talker", 0.0), join("far", 100.0), join("near", 5.0));
+    let handle = server.handle();
+    let id = |c: &Client| c.view().id.unwrap();
+    until("positions", || [&talker, &far, &near].iter().all(|c| handle.player(id(c)).is_some_and(|p| p.1.is_some())));
+    // Waits for `near`, who is always in range, to hear the frame sent after `seq`.
+    let heard_by_near = |seq: u32| {
+        talker.send_voice(seq, vec![0x61, 128]);
+        until("near hears", || near.view().voice.iter().any(|v| v.1 == seq));
+        near.take_voice();
+    };
+
+    // A player's client cannot put itself on a channel: only scripts' `emit` reaches the handler.
+    far.emit("voice:join", vec![json!(id(&far)), json!(1)]);
+    until("the event is dropped", || log.lock().unwrap().iter().any(|l| l.contains("sent event `voice:join`")));
+    talker.command("tune 1");
+    heard_by_near(1);
+    assert!(far.take_voice().is_empty(), "the client's own join did nothing");
+
+    // A resource's join does.
+    far.command("tune 1");
+    until("far on the channel", || { talker.send_voice(2, vec![0x61, 128]); std::thread::sleep(Duration::from_millis(20)); !far.view().voice.is_empty() });
+    far.take_voice();
+    // Not a channel they did not join, nor after they leave.
+    far.command("untune 1");
+    let mut seq = 10;
+    until("far off the channel", || {
+        far.take_voice();
+        seq += 1;
+        heard_by_near(seq);
+        far.take_voice().is_empty()
+    });
+
+    // Stopping voice clears the channels: after a restart they are not on one.
+    far.command("tune 1");
+    until("far on again", || { talker.send_voice(4, vec![0x61, 128]); std::thread::sleep(Duration::from_millis(20)); !far.view().voice.is_empty() });
+    assert!(host.console("restart voice").contains("restarted"));
+    far.take_voice();
+    near.take_voice();
+    heard_by_near(5);
+    assert!(far.take_voice().is_empty(), "the restart cleared the channel");
+    drop((talker, far, near));
+    let _ = std::fs::remove_dir_all(root);
 }
 
 /// The client script with the game's functions stood in for: what it drew
@@ -993,4 +1066,59 @@ fn local_status_json_reports_roster_and_resource_state() {
     assert_eq!(chat()["running"], false);
     assert!(chat()["kib"].is_null());
     assert!(host.console("resources").contains("chat: stopped"));
+}
+
+/// A resource hears `player_died` and `player_respawned` with the documented
+/// fields: the killer only when the game named another player who is in.
+#[test]
+fn resources_hear_deaths_and_respawns() {
+    let root = std::env::temp_dir().join(format!("sixm-deaths-{}", std::process::id()));
+    let dir = root.join("graves");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("resource.toml"), "server_scripts = [\"server.luau\"]\n").unwrap();
+    let script = "on(\"player_died\", function(p, d)\n\
+        net.emit(-1, \"graves:died\", {id = p.id, name = p.name, killer = d.killer, weapon = d.weapon})\nend)\n\
+        on(\"player_respawned\", function(p)\n\
+        net.emit(-1, \"graves:back\", {id = p.id, name = p.name})\nend)\n";
+    std::fs::write(dir.join("server.luau"), script).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let _r = Resources::start(&server, root.clone(), Admins::default(), |l| eprintln!("{l}"));
+    let addr = server.addr.to_string();
+    let a = Client::connect(&addr, "alice", Identity::generate().unwrap()).unwrap();
+    let b = Client::connect(&addr, "bob", Identity::generate().unwrap()).unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while (a.view().players.len() < 1 || b.view().id.is_none()) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let (ia, ib) = (a.view().id.unwrap(), b.view().id.unwrap());
+    // The next script event called `name` that `a` hears (or 10 s).
+    let next = |name: &str| {
+        let until = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < until {
+            let found = a.events().into_iter().find_map(|e| match e {
+                Event::Script { name: n, args } if n == name => Some(args[0].clone()),
+                _ => None,
+            });
+            if found.is_some() {
+                return found;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        None
+    };
+    b.died(Some(ia), 7);
+    assert_eq!(next("graves:died"), Some(json!({"id": ib, "name": "bob", "killer": ia, "weapon": 7})));
+    b.respawned();
+    assert_eq!(next("graves:back"), Some(json!({"id": ib, "name": "bob"})));
+    // Nobody named, themselves, or someone who isn't here: no killer.
+    for who in [None, Some(ib), Some(999)] {
+        b.died(who, 0);
+        assert_eq!(next("graves:died"), Some(json!({"id": ib, "name": "bob", "weapon": 0})), "killer {who:?}");
+        b.respawned();
+        assert_eq!(next("graves:back"), Some(json!({"id": ib, "name": "bob"})), "killer {who:?}");
+    }
+    drop((a, b, server));
+    let _ = std::fs::remove_dir_all(root);
 }
