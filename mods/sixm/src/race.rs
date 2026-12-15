@@ -359,19 +359,23 @@ pub(crate) fn current_lock() -> Option<Lock> {
 }
 
 /// Whether this game shares none of its own people, traffic and parked
-/// cars: in a race without traffic. Its track has only the racers on it,
-/// and what the game still has standing about is being cleared, not shown
-/// to the other racers. Each racer's game shared its street life into the
-/// race otherwise: one game put 131 cars and 32 people there in four
-/// minutes of one race (2026-12-14), each made and taken away again in the
-/// others' games, and so many things near each racer that the server sent
-/// the race cars themselves half as often.
-pub(crate) fn no_street_life() -> bool {
-    shares_nothing(current_lock().map(|l| l.traffic))
+/// cars: wherever its own vehicles are cleared ([`sweeps`]), in a race
+/// without traffic and in free roam on a server with `ambient = false`
+/// (`ambient`: the server's, `free_roam`: not in the story). What the game
+/// still has standing about there is being cleared, not shown to the
+/// others. Each racer's game shared its street life into the race
+/// otherwise: one game put 131 cars and 32 people there in four minutes of
+/// one race (2026-12-14), each made and taken away again in the others'
+/// games, and so many things near each racer that the server sent the race
+/// cars themselves half as often. Without ambient life, one game near one
+/// other player shared 616 such things in 20 minutes (2026-12-15).
+pub(crate) fn no_street_life(ambient: Option<bool>, free_roam: bool) -> bool {
+    shares_nothing(current_lock().map(|l| l.traffic), ambient, free_roam)
 }
 
-fn shares_nothing(race_traffic: Option<bool>) -> bool {
-    race_traffic == Some(false)
+/// What is cleared is not shared: the same rule as [`sweeps`].
+fn shares_nothing(race_traffic: Option<bool>, ambient: Option<bool>, free_roam: bool) -> bool {
+    sweeps(race_traffic, ambient, free_roam)
 }
 
 /// The server's world as this game should show it: the race's own while
@@ -1368,9 +1372,19 @@ mod tests {
 
     #[test]
     fn a_race_without_traffic_shares_no_street_life() {
-        assert!(shares_nothing(Some(false)), "a race without traffic");
-        assert!(!shares_nothing(Some(true)), "a race with traffic shares as free roam does");
-        assert!(!shares_nothing(None), "no race");
+        assert!(shares_nothing(Some(false), Some(true), true), "a race without traffic");
+        assert!(!shares_nothing(Some(true), Some(true), true), "a race with traffic shares as free roam does");
+        assert!(!shares_nothing(None, Some(true), true), "no race");
+        assert!(!shares_nothing(None, None, true), "not on a server");
+    }
+
+    #[test]
+    fn a_server_without_ambient_life_shares_no_street_life() {
+        // Its games clear their own cars (`sweeps`): shared, each was made
+        // and removed again for everyone near.
+        assert!(shares_nothing(None, Some(false), true), "free roam without ambient life");
+        assert!(!shares_nothing(None, Some(false), false), "the story keeps its own");
+        assert!(!shares_nothing(Some(true), Some(false), true), "a race that wants traffic");
     }
 
     #[test]

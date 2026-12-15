@@ -216,7 +216,7 @@ Stop moderation to disable these commands and other moderation tools.
 | `world` | none | Clock, rate, weather hash or local mode, and ambient state. |
 | `time` | `HH:MM` | Set the clock to 00:00–23:59, resetting seconds. |
 | `weather` | none; `cycle`; or optional `instant` followed by a name, `0x` hash or `none` | Report the weather cycle, resume it, or stop it and request a fixed type or local weather. A normal change may wait for the current blend. Use `weather instant rain` for an immediate change. |
-| `ambient` | `on` or `off` | Enable or disable game traffic and pedestrians. |
+| `ambient` | `on` or `off` | Enable or disable game traffic and pedestrians. Off: in free roam the games also share none of their own. |
 | `traffic` | `0` to `1` | Change the free roam traffic cap until restart, e.g. `traffic 0.5`. Existing cars stay until the game removes them. |
 | `people` | `0` to `1` | Change the free roam pedestrian cap until restart. `world` shows both settings. `ambient off` overrides both. |
 | `objects` | none | Show shared object IDs, kinds, models, owners and positions. |

@@ -614,8 +614,9 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     crate::parked::note_used(m, player);
     // The server groups players near enough to see each other's world; alone
     // (or where it keeps worlds apart) ours is left as it is.
-    // A race without traffic shares none of this game's street life.
-    let quiet = crate::race::no_street_life();
+    // A race without traffic, or a server without ambient life, shares none
+    // of this game's street life: it is cleared there, not shown.
+    let quiet = crate::race::no_street_life(view.world_now().map(|w| w.ambient), !crate::story::active(m));
     let together = !quiet && (view.population_leader.is_some() || view.population_followers > 0);
     let now = Instant::now();
     let mut players: Vec<(u32, [f32; 3])> = view.states.iter()

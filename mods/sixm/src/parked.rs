@@ -122,7 +122,8 @@ pub fn scan(m: &Mod, client: &Client, view: &View, together: bool, quiet: bool, 
         // Scope loss alone is not retirement: the original owner can still be
         // driving a car marked PARKED_TAG. Absence of a local handle is not
         // evidence that the car is empty, either; objects::tick handles loss.
-        // `quiet`: none of ours is shared (a race without traffic).
+        // `quiet`: none of ours is shared (a race without traffic, a server
+        // without ambient life).
         if (quiet || !seen(Vector3::new(p[0], p[1], p[2])))
             && objects::seat_vehicle(*id).is_some_and(|g| world::existence(m, g) == Some(true) && stationary_and_unoccupied(m, g))
         {
