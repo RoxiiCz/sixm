@@ -16,7 +16,7 @@ import { kind } from "./lib/store.js";
 
 const root = fileURLToPath(new URL("./public/", import.meta.url));
 const routes = { "/api/fluxer": fluxer, "/api/heartbeat": heartbeat, "/api/servers": servers };
-const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png" };
+const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".ttf": "font/ttf" };
 const POSITIVE_INT = /^\d+$/;
 
 function readStreamBounded(req, maxBytes) {

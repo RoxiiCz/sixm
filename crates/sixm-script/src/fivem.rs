@@ -278,8 +278,34 @@ impl Vm {
         all.called
             .into_iter()
             .filter(|n| !all.made.contains(n) && !WORDS.contains(&n.as_str()))
-            .filter(|n| self.env.get::<Value>(n.as_str()).is_ok_and(|v| v.is_nil()))
+            .filter(|n| !self.has(n))
             .collect()
+    }
+
+    /// Whether the resource or sixm has `name`, by raw lookups only: this runs
+    /// with no time limit, so none of the resource's own code (its `__index`
+    /// on `_G`) may run in it. The built-ins are followed down their own
+    /// `__index` tables, which are sixm's, never a function.
+    fn has(&self, name: &str) -> bool {
+        let found = |t: &Table| t.raw_get::<Value>(name).is_ok_and(|v| !v.is_nil());
+        if found(&self.env) {
+            return true;
+        }
+        // The chain is short: the env's `__index` is these globals, and in
+        // sandbox mode they in turn lead by `__index` to the read-only
+        // built-ins. 8 is only a bound, far past that, so a loop of tables
+        // can't hang it.
+        let mut t = self.lua.globals();
+        for _ in 0..8 {
+            if found(&t) {
+                return true;
+            }
+            match t.metatable().map(|m| m.raw_get::<Value>("__index")) {
+                Some(Ok(Value::Table(next))) => t = next,
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// What the resource keeps between runs (`SetResourceKvp`), in `file`.

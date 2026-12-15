@@ -1,230 +1,64 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>sixm servers</title>
-<meta name="description" content="Servers to join in sixm, multiplayer for larp's free-roam world.">
-<style>
-  :root {
-    --bg: #0e1116; --panel: #161b22; --line: #262d36; --text: #e6e9ee; --dim: #8b95a3;
-    --accent: #ff5f7e; --accent-2: #36c2b4; --full: #e0a43a;
-    color-scheme: dark;
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
-  header { padding: 28px 24px 8px; max-width: 1100px; margin: 0 auto; display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
-  h1 { margin: 0; font-size: 26px; letter-spacing: .3px; }
-  h1 span { color: var(--accent); }
-  .totals { color: var(--dim); }
-  main { max-width: 1100px; margin: 0 auto; padding: 8px 24px 48px; }
-  .bar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 12px 0 14px; }
-  input[type=search] { flex: 1 1 260px; background: var(--panel); border: 1px solid var(--line); color: var(--text); border-radius: 8px; padding: 9px 12px; font: inherit; }
-  label.check { color: var(--dim); display: flex; gap: 6px; align-items: center; user-select: none; }
-  .tags { display: flex; gap: 6px; flex-wrap: wrap; }
-  .tag { background: #1f2630; border: 1px solid var(--line); color: var(--dim); border-radius: 999px; padding: 2px 10px; font-size: 12.5px; cursor: pointer; }
-  .tag.on { border-color: var(--accent-2); color: var(--accent-2); }
-  table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
-  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { color: var(--dim); font-weight: 600; font-size: 13px; cursor: pointer; white-space: nowrap; }
-  tr.server { cursor: pointer; }
-  tr.server:hover td { background: #1b212a; }
-  .name { font-weight: 600; }
-  .desc { color: var(--dim); font-size: 13.5px; margin-top: 2px; }
-  .count { font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .count.full { color: var(--full); }
-  .old { color: var(--full); font-size: 12px; }
-  td.actions { white-space: nowrap; text-align: right; }
-  .btn { display: inline-block; background: var(--accent); color: #fff; border: 0; border-radius: 7px; padding: 6px 14px; font: inherit; font-weight: 600; cursor: pointer; text-decoration: none; }
-  .btn.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); font-weight: 500; }
-  .details td { background: #12161c; color: var(--dim); font-size: 13.5px; }
-  .details code { color: var(--text); word-break: break-all; }
-  .players { color: var(--text); }
-  .empty { padding: 40px; text-align: center; color: var(--dim); }
-  footer { color: var(--dim); font-size: 13px; margin-top: 18px; }
-  footer code { color: var(--text); }
-  .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--accent-2); color: #04110f; padding: 8px 16px; border-radius: 8px; font-weight: 600; opacity: 0; transition: opacity .2s; pointer-events: none; }
-  .toast.show { opacity: 1; }
-  @media (max-width: 700px) { .hide-small { display: none; } }
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#131316">
+  <meta name="description" content="Browse public FasterMP servers and find people to play with on any build.">
+  <title>Server browser · FasterMP</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/site.css">
+  <script type="module" src="/browser.js"></script>
 </head>
 <body>
-<header>
-  <h1><span>six</span>m servers</h1>
-  <div class="totals" id="totals">loading…</div>
-</header>
-<main>
-  <div class="bar">
-    <input type="search" id="search" placeholder="Search servers, players, tags" autocomplete="off">
-    <label class="check"><input type="checkbox" id="hideFull"> hide full</label>
-    <label class="check"><input type="checkbox" id="hideEmpty"> hide empty</label>
-  </div>
-  <div class="tags" id="tags"></div>
-  <table>
-    <thead>
-      <tr>
-        <th data-sort="name">Server</th>
-        <th data-sort="players">Players</th>
-        <th data-sort="since" class="hide-small">Up</th>
-        <th></th>
-      </tr>
-    </thead>
-    <tbody id="list"><tr><td colspan="4" class="empty">Loading the list…</td></tr></tbody>
-  </table>
-  <footer>
-    <p><b>Join</b> opens the game through a <code>sixm://</code> link (set it up once with
-    <code>sixm-server links install</code>). Or copy the command and send it in larp:
-    <code>mod sixm join &lt;address&gt; &lt;fingerprint&gt;</code>. Hosting:
-    <code>sixm-server --list &lt;this site&gt; --name "…"</code> lists your server here.</p>
-  </footer>
+<a class="skip" href="#main">Skip to content</a>
+<header class="mast"><div class="wrap mast-inner">
+  <a class="brand" href="/welcome.html" aria-label="FasterMP home"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><span>fastermp</span></a>
+  <nav aria-label="Main navigation">
+    <a href="/welcome.html">Overview</a>
+    <a href="/" aria-current="page">Servers</a>
+    <a href="/welcome.html#hosting">Hosting</a>
+  </nav>
+  <a class="nav-download" href="https://github.com/traidy2222/sixm/releases/latest/download/sixm-mod-p11.zip">Download <span aria-hidden="true">↓</span></a>
+</div></header>
+<main id="main" class="wrap directory">
+  <section class="dashboard" aria-labelledby="dir-heading">
+    <div class="track-art" aria-hidden="true"><div class="track-grid"></div><div class="lanes"></div><div class="lanes cross"></div></div>
+    <div class="dashboard-title"><p class="eyebrow"><span class="rule"></span> Multiplayer for any build</p><h1 id="dir-heading">Server browser<span>.</span></h1><p>Find a public server and join from your running game.</p></div>
+    <dl class="census"><div><dt>Servers online</dt><dd id="server-count">—</dd></div><div><dt>Players online</dt><dd id="player-count">—</dd></div></dl>
+  </section>
+  <form id="filters" role="search" aria-label="Find and filter servers">
+    <div class="tools">
+      <label class="search"><span class="sr">Search servers, players or tags</span><i aria-hidden="true"></i><input type="search" id="search" placeholder="Search the directory" title="Search servers, players or tags" autocomplete="off"></label>
+      <label class="sort"><span>Sort by</span><select id="sort"><option value="most">Most players</option><option value="least">Fewest players</option><option value="az">Name A–Z</option><option value="za">Name Z–A</option><option value="old">Longest online</option><option value="new">Newest online</option></select></label>
+    </div>
+    <div class="directory-grid">
+      <div class="sidebar">
+        <details class="filter-panel" id="filter-panel" open><summary><span>Filters</span><span class="disclosure" aria-hidden="true"></span></summary>
+          <div class="filter-body">
+            <fieldset><legend>Availability</legend><label class="check"><input type="checkbox" id="hideFull"> Hide full servers</label><label class="check"><input type="checkbox" id="hideEmpty"> Hide empty servers</label></fieldset>
+            <label class="filter-label" for="protocol">Protocol</label><select id="protocol"><option value="">All protocols</option></select>
+            <fieldset id="tag-field" hidden><legend>Server tags</legend><div id="tags" class="tags"></div></fieldset>
+            <button type="button" class="textlink" id="reset-filters">Reset filters</button>
+          </div>
+        </details>
+        <a class="sidebar-link" href="https://github.com/traidy2222/sixm/blob/main/apps/sixm-server/HOSTING.md">List your server ↗</a>
+      </div>
+      <section class="results" aria-labelledby="list-heading">
+        <div class="section-head"><h2 id="list-heading">Public servers <span id="totals"></span></h2>
+        <div class="sync" id="sync" hidden><i class="lamp" id="lamp"></i><span id="status" role="status"></span><button type="button" id="retry" class="textlink" hidden>Retry</button></div></div>
+        <div id="list"><div class="state"><span class="rack" aria-hidden="true"></span><h3>Looking for servers…</h3></div></div>
+        <noscript>Enable JavaScript for live listings, or press F8 in any build to browse.</noscript>
+      </section>
+    </div>
+  </form>
+  <aside class="join-help"><h2>Joining from the browser</h2><p>Run <code>sixm-server links install</code> once on Windows. With your game open, select <strong>Join</strong>. You can also use <strong>Copy command</strong> and enter the command in any build.</p></aside>
+  <div id="toast" class="toast" role="status"></div>
 </main>
-<div class="toast" id="toast"></div>
-<script>
-  // The protocol of the current sixm (larp-net's proto::VERSION): change it with each release.
-  const PROTOCOL = 11;
-  const el = (tag, props = {}, ...children) => {
-    const e = document.createElement(tag);
-    for (const [k, v] of Object.entries(props)) {
-      if (k === "class") e.className = v; else if (k === "text") e.textContent = v; else e.setAttribute(k, v);
-    }
-    for (const c of children) e.append(c);
-    return e;
-  };
-  let servers = [];
-  let open = null;
-  let sort = { by: "players", down: true };
-  const chosen = new Set();
-
-  function toast(text) {
-    const t = document.getElementById("toast");
-    t.textContent = text;
-    t.classList.add("show");
-    setTimeout(() => t.classList.remove("show"), 1600);
-  }
-  const since = (s) => {
-    const m = Math.max(0, Math.floor((Date.now() / 1000 - s) / 60));
-    return m < 60 ? `${m} min` : m < 1440 ? `${Math.floor(m / 60)} h` : `${Math.floor(m / 1440)} d`;
-  };
-  const joinLink = (s) => `sixm://join/${encodeURIComponent(s.join)}?fp=${s.fingerprint}`;
-  const command = (s) => `mod sixm join ${s.join} ${s.fingerprint}`;
-
-  const occupancy = (s) => Number.isInteger(s.player_count)
-    ? Math.max(s.players.length, Math.min(s.max_players, s.player_count))
-    : s.players.length;
-
-  function shown() {
-    const q = document.getElementById("search").value.trim().toLowerCase();
-    const hideFull = document.getElementById("hideFull").checked;
-    const hideEmpty = document.getElementById("hideEmpty").checked;
-    return servers
-      .filter((s) => !q || [s.name, s.description, ...s.tags, ...s.players].some((t) => t.toLowerCase().includes(q)))
-      .filter((s) => !hideFull || occupancy(s) < s.max_players)
-      .filter((s) => !hideEmpty || occupancy(s) > 0)
-      .filter((s) => [...chosen].every((t) => s.tags.includes(t)))
-      .sort((a, b) => {
-        const d = sort.by === "name" ? a.name.localeCompare(b.name)
-          : sort.by === "since" ? a.since - b.since
-          : occupancy(a) - occupancy(b);
-        return sort.down ? -d : d;
-      });
-  }
-
-  function render() {
-    const list = document.getElementById("list");
-    const rows = shown();
-    list.replaceChildren();
-    if (rows.length === 0) {
-      list.append(el("tr", {}, el("td", { colspan: "4", class: "empty", text: servers.length ? "No server matches." : "No servers are up right now." })));
-    }
-    for (const s of rows) {
-      const full = occupancy(s) >= s.max_players;
-      const nameCell = el("td", {}, el("div", { class: "name", text: s.name }));
-      if (s.description) nameCell.append(el("div", { class: "desc", text: s.description }));
-      if (s.version !== PROTOCOL) {
-        const why = s.version < PROTOCOL ? "runs an older sixm" : "runs a newer sixm than this list knows";
-        nameCell.append(el("div", { class: "old", text: `${why} (protocol ${s.version}, current ${PROTOCOL}): games of another version can't join` }));
-      }
-      const join = el("a", { class: "btn", href: joinLink(s), text: "Join" });
-      const copy = el("button", { class: "btn ghost", text: "Copy", title: "Copy the join command" });
-      copy.addEventListener("click", async (e) => {
-        e.stopPropagation();
-        await navigator.clipboard.writeText(command(s));
-        toast("Join command copied");
-      });
-      join.addEventListener("click", (e) => e.stopPropagation());
-      const row = el("tr", { class: "server" },
-        nameCell,
-        el("td", { class: `count${full ? " full" : ""}`, text: `${occupancy(s)} / ${s.max_players}` }),
-        el("td", { class: "hide-small", text: since(s.since) }),
-        el("td", { class: "actions" }, join, " ", copy));
-      row.addEventListener("click", () => { open = open === s.key ? null : s.key; render(); });
-      list.append(row);
-      if (open === s.key) {
-        const d = el("td", { colspan: "4" });
-        const more = occupancy(s) - s.players.length;
-        const names = s.players.length
-          ? s.players.join(", ") + (more ? " +" + more + " more" : "")
-          : more ? "names unavailable" : "nobody yet";
-        d.append(el("div", {}, "Players: ", el("span", { class: "players", text: names })));
-        if (s.tags.length) d.append(el("div", { text: `Tags: ${s.tags.join(", ")}` }));
-        d.append(el("div", {}, "Address: ", el("code", { text: s.join })));
-        d.append(el("div", {}, "Certificate: ", el("code", { text: s.fingerprint })));
-        list.append(el("tr", { class: "details" }, d));
-      }
-    }
-    const players = servers.reduce((n, s) => n + occupancy(s), 0);
-    document.getElementById("totals").textContent = `${servers.length} server${servers.length === 1 ? "" : "s"}, ${players} player${players === 1 ? "" : "s"} in`;
-  }
-
-  function renderTags() {
-    const all = [...new Set(servers.flatMap((s) => s.tags))].sort();
-    const box = document.getElementById("tags");
-    box.replaceChildren(...all.map((t) => {
-      const b = el("span", { class: `tag${chosen.has(t) ? " on" : ""}`, text: t });
-      b.addEventListener("click", () => { chosen.has(t) ? chosen.delete(t) : chosen.add(t); renderTags(); render(); });
-      return b;
-    }));
-  }
-
-  // Once a minute, and only while somebody looks: every request counts
-  // towards the host's monthly allowance.
-  const EVERY_MS = 60_000;
-  let asked = -Infinity;
-  let loading = false;
-
-  async function load() {
-    loading = true;
-    asked = performance.now();
-    try {
-      const r = await fetch("/api/servers", { cache: "no-store" });
-      if (!r.ok) throw new Error("list unavailable");
-      const data = await r.json();
-      if (!Array.isArray(data?.servers)) throw new Error("invalid server list");
-      servers = data.servers;
-    } catch {
-      document.getElementById("totals").textContent = "the list could not be reached";
-      return;
-    } finally {
-      loading = false;
-    }
-    renderTags();
-    render();
-  }
-
-  for (const id of ["search", "hideFull", "hideEmpty"]) document.getElementById(id).addEventListener("input", render);
-  for (const th of document.querySelectorAll("th[data-sort]")) {
-    th.addEventListener("click", () => {
-      const by = th.dataset.sort;
-      sort = { by, down: sort.by === by ? !sort.down : by !== "name" };
-      render();
-    });
-  }
-  const refresh = () => {
-    if (!loading && !document.hidden && performance.now() - asked >= EVERY_MS) void load();
-  };
-  setInterval(refresh, 5_000);
-  document.addEventListener("visibilitychange", refresh);
-  refresh();
-</script>
+<footer class="foot"><div class="wrap foot-inner">
+  <a class="brand" href="/welcome.html" aria-label="FasterMP home"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><span>fastermp</span></a>
+  <span>Multiplayer for any build</span>
+  <div><a href="https://fluxer.gg/5G405E0X">Fluxer ↗</a><a href="https://github.com/traidy2222/sixm">GitHub ↗</a></div>
+</div></footer>
 </body>
 </html>

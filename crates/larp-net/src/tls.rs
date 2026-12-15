@@ -172,6 +172,12 @@ impl ServerCertVerifier for AnyCert {
     }
 }
 
+/// The fingerprint of the certificate the other side of `conn` showed.
+pub(crate) fn peer_fingerprint(conn: &quinn::Connection) -> Option<String> {
+    let certs = conn.peer_identity()?.downcast::<Vec<CertificateDer<'static>>>().ok()?;
+    certs.first().map(|c| fingerprint(c))
+}
+
 /// A certificate's SHA-256, hex.
 pub(crate) fn fingerprint(cert: &[u8]) -> String {
     hex(ring::digest::digest(&ring::digest::SHA256, cert).as_ref())

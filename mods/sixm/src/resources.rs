@@ -720,6 +720,9 @@ struct Runtime {
     wanted: BTreeMap<String, String>,
     /// The network's events for resources, until the next tick.
     queue: Vec<Event>,
+    /// The server the resources came from: its certificate fingerprint,
+    /// taken at its welcome (which names them all before any can start).
+    server: Option<String>,
     changing_server: bool,
     shared: Rc<RefCell<Shared>>,
     /// Whether sixm holds the keys / wants text (for the console or a resource).
@@ -831,6 +834,22 @@ fn keep(m: &Mod, b: &Bundle) {
     } else if let Some(dir) = path.parent() {
         prune(dir, &path, CACHE_MOST);
     }
+}
+
+/// Where a FiveM resource keeps its values (`SetResourceKvp`): a folder for
+/// each server, named by its certificate, so another server with a resource
+/// of the same name can't read or change them (as in FiveM). Both names are
+/// the server's, so only plain ones name a file.
+fn kept_file(data: &std::path::Path, server: Option<&str>, name: &str) -> Result<std::path::PathBuf, String> {
+    let server = server.filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit())).ok_or(
+        // Not the server's doing: sixm missed its certificate. Better no
+        // start than values another server could read.
+        "sixm didn't learn which server this is, so it can't keep the resource's saved values apart from other servers'. This is a fault in sixm: please report it",
+    )?;
+    if name.is_empty() || name.len() > 64 || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
+        return Err("its name is no plain word".into());
+    }
+    Ok(data.join("resources").join("kept").join(server.to_ascii_lowercase()).join(format!("{}.json", name.to_ascii_lowercase())))
 }
 
 /// About how much of a player's disk the servers' files are kept on.
@@ -1387,6 +1406,7 @@ impl Runtime {
             Event::Connected { .. } => self.check_intent(None),
             Event::Disconnected(_) | Event::Refused(_) => {
                 self.check_intent(None);
+                self.server = None;
                 // An ended connection ends its resources.
                 let names: Vec<String> = self.running.keys().cloned().collect();
                 for n in names {
@@ -1397,6 +1417,7 @@ impl Runtime {
             // A welcome names every resource that runs; it comes before the
             // client's Connected, so that one changes nothing here.
             Event::Resources(list) => {
+                self.server = client.and_then(|c| c.with_view(|v| v.server.clone()));
                 let names: Vec<String> =
                     self.running.keys().filter(|n| !list.iter().any(|r| &r.name == *n)).cloned().collect();
                 for n in names {
@@ -1895,11 +1916,7 @@ impl Runtime {
             shared.borrow_mut().out.push(Out::Others(owner.clone(), event, to_json(lua, args)?));
             Ok(())
         })?;
-        // The name is the server's: only a plain one names a file.
-        if b.name.is_empty() || b.name.len() > 64 || !b.name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
-            return Err("its name is no plain word".into());
-        }
-        vm.fivem_kvp(m.data_dir().join("resources").join("kept").join(format!("{}.json", b.name.to_ascii_lowercase())))?;
+        vm.fivem_kvp(kept_file(&m.data_dir(), self.server.as_deref(), &b.name)?)?;
         let shared = self.shared.clone();
         crate::fivem::enable(m, vm, &info, move || shared.borrow().me.as_ref().map(|(id, _)| *id))?;
         Ok(true)
@@ -3508,6 +3525,25 @@ fn waypoint_event_preserves_native_precision() {
         }
         assert!((echo - original).abs() <= original.abs() * 1e-12);
         assert_eq!(echo as f32, coordinate);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn each_server_keeps_its_own_resource_values() {
+    let data = std::path::Path::new("data");
+    let (a, b) = ("A".repeat(64), "b".repeat(64));
+    let at_a = kept_file(data, Some(&a), "qb-phone").unwrap();
+    let at_b = kept_file(data, Some(&b), "qb-phone").unwrap();
+    assert_ne!(at_a, at_b, "a resource of the same name on another server has its own file");
+    assert_eq!(at_a, data.join("resources").join("kept").join("a".repeat(64)).join("qb-phone.json"));
+    assert_eq!(kept_file(data, Some(&a), "QB-Phone").unwrap(), at_a);
+    // Only a plain server and a plain name make a file.
+    for server in [None, Some("../x"), Some(&*"a".repeat(63)), Some(&*format!("{}:", "a".repeat(63)))] {
+        assert!(kept_file(data, server, "radar").is_err(), "{server:?}");
+    }
+    for name in ["", "../radar", "a/b", "a.b", "radar:x", &"r".repeat(65)] {
+        assert!(kept_file(data, Some(&a), name).is_err(), "{name:?}");
     }
 }
 

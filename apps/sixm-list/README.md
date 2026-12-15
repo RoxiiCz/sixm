@@ -5,7 +5,12 @@ listings). `sixm-server --list` and the game use it by default. Redeploy with `v
 --prod` from this folder. `.env.local` here holds the project's tokens: never commit or show it.
 
 A website where sixm servers list themselves and players find and join them, plus the API both
-use. Plain files, no dependencies: `public/index.html` (the browser), `routes/heartbeat.js` and
+use. The [server browser](https://sixm-servers.vercel.app/) stays at the site root.
+The [landing page](https://sixm-servers.vercel.app/welcome.html) shows a live directory preview and covers installing SixM,
+finding servers, hosting and Fluxer.
+
+Plain files, no dependencies: `public/index.html` (the browser), `public/welcome.html`
+(the landing page), `routes/heartbeat.js` and
 `routes/servers.js` (Vercel functions, Web `Request`/`Response`), `lib/` (checks and storage).
 
 ## How it works

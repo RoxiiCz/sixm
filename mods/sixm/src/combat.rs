@@ -26,7 +26,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use larp_mod_api::{Args, Guid, Mod, Vector3, game, natives as n};
+use larp_mod_api::{Args, Guid, Mod, Vector3, game, natives as n, script};
 use larp_net::{Client, EntityRef, Event, Impact, View, World};
 
 use crate::{puppets, world};
@@ -134,7 +134,9 @@ struct Combat {
     swings_missed: u32,
     /// When the AI's melee damage was last set to none.
     ai_damage_off_at: Option<Instant>,
-    /// The game's max wanted level before we set it to 0 (put back on disconnect).
+    /// The game's max wanted level before we set it to 0 while the police
+    /// aren't allowed ([`police_allowed`]); put back when they are again,
+    /// in the story and on disconnect.
     wanted_before: Option<i32>,
     health_trace: HealthTrace,
     /// The resources that asked to keep us down (`health.hold`).
@@ -200,7 +202,7 @@ pub fn reset() {
     c.health_trace = HealthTrace::default();
 }
 
-/// Disconnected: the game's AI does melee damage again, and the police
+/// On disconnect, restore the title's AI melee damage, and the police
 /// come as before.
 pub fn disconnected(m: &Mod) {
     combat().swing_edge = SwingEdge::default();
@@ -208,11 +210,55 @@ pub fn disconnected(m: &Mod) {
     if combat().weather.release() { world::set_weather(m, 0); }
     world::ai_melee_damage(m, None);
     crate::protection::drain(m);
+    restore_wanted(m);
+    combat().ai_damage_off_at = None;
+}
+
+/// Whether the game's police may chase us in free roam: only on a server
+/// whose welcome took up SHARED_WANTED (`wanted` on, the default) and never
+/// in a race. Otherwise, as before wanted levels: players are peds here and
+/// hitting one would be a crime, so the max wanted level is held at 0.
+pub(crate) fn police_allowed(mod_bits: u32, racing: bool) -> bool {
+    mod_bits & larp_net::world::SHARED_WANTED != 0 && !racing
+}
+
+/// Puts back the game's max wanted level, if we had set it to 0.
+fn restore_wanted(m: &Mod) {
     let prior = combat().wanted_before.take();
     if let Some(level) = prior {
-        world::set_max_wanted(m, level);
+        script::player::set_max_wanted_level(m, level);
     }
-    combat().ai_damage_off_at = None;
+}
+
+/// Holds the game's max wanted level at 0 while the police aren't allowed
+/// (the game's own is remembered once, when the hold starts, and set again
+/// every `refresh`), and puts it back as soon as they are.
+fn police(m: &Mod, allowed: bool, refresh: bool) {
+    if allowed {
+        restore_wanted(m);
+        return;
+    }
+    let holding = combat().wanted_before.is_some();
+    if !holding {
+        // A 0 read here can only be a respawn's brief reset
+        // ([`crate::wanted`]): the game's own cap is then the usual 5.
+        let before = script::player::get_max_wanted_level(m).filter(|n| *n > 0).unwrap_or(5);
+        combat().wanted_before = Some(before);
+    } else if !refresh {
+        return;
+    }
+    script::player::set_max_wanted_level(m, 0);
+}
+
+#[test]
+fn police_only_on_a_wanted_server_and_never_in_a_race() {
+    use larp_net::world::{COMPACT_POSE, COMPACT_STATE, SHARED_WANTED};
+    assert!(police_allowed(SHARED_WANTED, false));
+    assert!(police_allowed(COMPACT_POSE | COMPACT_STATE | SHARED_WANTED, false));
+    assert!(!police_allowed(SHARED_WANTED, true), "a race");
+    assert!(!police_allowed(COMPACT_POSE | COMPACT_STATE, false), "an old server, or `wanted = false`");
+    assert!(!police_allowed(0, false), "no features at all");
+    assert!(!police_allowed(0, true));
 }
 
 /// The resources keeping our player down, each with the ped it asked for:
@@ -589,7 +635,7 @@ fn set_health_keeps_the_cap_or_sets_nothing() {
 }
 
 /// Every tick while connected: deaths, respawns, the world.
-pub fn tick(m: &Mod, client: &Client, view: &View) -> Option<Guid> {
+pub fn tick(m: &Mod, client: &Client, view: &View, wanted: &mut crate::wanted::Sharing) -> Option<Guid> {
     let player = game::player_ped(m)?;
     let hp = game::health(m, player);
     let life = life_sample(m, player, hp);
@@ -664,7 +710,15 @@ pub fn tick(m: &Mod, client: &Client, view: &View) -> Option<Guid> {
         crate::killer_cam::stop(m);
     }
     if notify { crate::ui::notify(&m, "sixm: respawned", 2000); }
-    if changed { puppets::local_changed(); }
+    if changed {
+        // Both instant resurrection and a later revival reach this edge.
+        if was_dead {
+            wanted.respawned(m, player, view);
+        } else {
+            wanted.died(m, player);
+        }
+        puppets::local_changed();
+    }
     if let Some((loss, impact_seen)) = health_loss {
         // Engine damage flags persist; they are hints, not per-hit attribution.
         let flag = |native| m.call(native, &Args::new().guid(player)).map_or(-1, |r| i32::from(r.bool()));
@@ -1022,7 +1076,7 @@ impl LocalWeather {
 }
 
 /// Keeps this game's clock, weather and ambient in step with the server's.
-fn apply_world(m: &Mod, view: &View) {
+pub(crate) fn apply_world(m: &Mod, view: &View) {
     // Not while the game loads (a connection made at the loading screen
     // waits, as puppets and objects do). Deaths are still watched: a death
     // may fade the screen out.
@@ -1033,25 +1087,23 @@ fn apply_world(m: &Mod, view: &View) {
     if crate::story::active(m) {
         if combat().weather.release() { world::set_weather(m, 0); }
         combat().applied = None;
+        restore_wanted(m);
         return;
     }
-    // Only players' hits do damage while connected (see the module's doc).
-    {
+    // Suppress duplicate melee damage from puppets.
+    let refresh = {
         let mut c = combat();
-        if c.ai_damage_off_at.is_none_or(|at| at.elapsed() >= CLOCK_SET_EVERY) {
+        let due = c.ai_damage_off_at.is_none_or(|at| at.elapsed() >= CLOCK_SET_EVERY);
+        if due {
             c.ai_damage_off_at = Some(Instant::now());
             drop(c);
             world::ai_melee_damage(m, Some(0.0));
-            // Players are peds here: hitting one would be a crime. No
-            // wanted level while connected (the game's max is put back after).
-            if combat().wanted_before.is_none() {
-                let before = world::max_wanted(m).unwrap_or(5);
-                combat().wanted_before = Some(before);
-            }
-            world::set_max_wanted(m, 0);
-
         }
-    }
+        due
+    };
+    // The title handles wanted levels where the server shares them, outside
+    // races; elsewhere no police (see [`police_allowed`]).
+    police(m, police_allowed(view.mod_bits, crate::race::current_lock().is_some()), refresh);
     let Some(w) = view.world_now() else { return };
     // A racer sees the race's own time, weather and traffic.
     let w = crate::race::locked(w);

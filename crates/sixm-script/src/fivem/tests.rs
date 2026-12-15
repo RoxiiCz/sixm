@@ -314,6 +314,27 @@ fn what_is_missing_is_named() {
     assert_eq!(vm.fivem_missing([src].into_iter()), ["DoesNotExist", "SetPedArmour"]);
 }
 
+/// The check runs after the scripts, with no time limit: a resource's own
+/// `__index` on its globals must not run in it. If it does, the thread spins
+/// for the rest of the test run: it is left on purpose, as the timeout is the
+/// only way to see a hang.
+#[test]
+fn what_is_missing_runs_none_of_the_scripts() {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (vm, _) = vm(false, &Info::default());
+        let src = r#"
+            local G = getmetatable(_G).__index
+            setmetatable(_G, { __index = function(_, k) if k == "Zz" then while true do end end return G[k] end })
+            if false then Zz() end
+        "#;
+        vm.load_fivem("a.lua", src).unwrap();
+        let _ = done.send(vm.fivem_missing([src].into_iter()));
+    });
+    let missing = finished.recv_timeout(Duration::from_secs(10)).expect("the check ran the resource's own __index");
+    assert_eq!(missing, ["Zz"]);
+}
+
 #[test]
 fn a_caught_time_limit_gives_no_more_time() {
     let vm = Vm::new("r", Limits { memory: 8 << 20, per_call: Duration::from_millis(30) }, |_| {}).unwrap();

@@ -103,6 +103,10 @@ pub struct ServerOptions {
     /// For tests: behave as if behind a home router.
     pub behind_router: bool,
     pub held: bool,
+    /// Wanted levels in free roam (`wanted` in server.toml, on by default).
+    /// Off: the welcome leaves out [`crate::world::SHARED_WANTED`], and the
+    /// games keep the police away as on a server from before it.
+    pub wanted: bool,
     /// Fluxer passes: whose are taken, whether one is needed
     /// ([`crate::fluxer`]). `None`, no word of Fluxer.
     pub fluxer: Option<FluxerOptions>,
@@ -189,7 +193,7 @@ pub fn reach(kind: ImpactKind) -> f32 {
 
 impl Default for ServerOptions {
     fn default() -> Self {
-        ServerOptions { bind: SocketAddr::from(([0, 0, 0, 0], crate::proto::DEFAULT_PORT)), max_players: 64, builds: BuildPolicy::default(), world: World::default(), cert: None, event_limit: Some(Limit::default()), character_names: None, introduce: None, behind_router: false, held: false, fluxer: None }
+        ServerOptions { bind: SocketAddr::from(([0, 0, 0, 0], crate::proto::DEFAULT_PORT)), max_players: 64, builds: BuildPolicy::default(), world: World::default(), cert: None, event_limit: Some(Limit::default()), character_names: None, introduce: None, behind_router: false, held: false, wanted: true, fluxer: None }
     }
 }
 
@@ -268,6 +272,7 @@ pub const AWAY_HOLD: Duration = Duration::from_secs(15);
 
 #[path = "admin_moves.rs"]
 mod admin_moves;
+mod wanted;
 pub use admin_moves::Moves;
 
 struct Peer {
@@ -298,6 +303,7 @@ struct Peer {
     raw_pose: Option<([f32;3], Instant)>,
     driver_hold: Option<(u32, Instant)>,
     seat_parent: Option<u32>,
+    wanted: Option<wanted::Report>,
     passenger_at: Option<Instant>,
     driver_at: Option<Instant>,
     /// The seat of their last admitted link ([`crate::proto::NO_SEAT`] if none).
@@ -473,6 +479,8 @@ impl ObjectRelay {
 
 struct Hub {
     held: bool,
+    /// [`ServerOptions::wanted`].
+    wanted: bool,
     things: things::Ledger,
     rules: HostRules,
     bans: bans::Bans,
@@ -684,6 +692,7 @@ impl Hub {
             p.raw_pose=None;
             p.driver_hold=None;
             p.seat_parent=None;
+            p.wanted=None;
             p.passenger_at=None;
             p.driver_at=None;
             p.population = None;
@@ -1511,6 +1520,7 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
         fluxer: options.fluxer.clone().map(Arc::new),
         resources: BTreeMap::new(),
         held: options.held,
+        wanted: options.wanted,
         things: Default::default(),
         voice_policy: None,
         scripts: None,
@@ -2495,9 +2505,10 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
         let count = others.len() + 1;
         let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
         let has_chat = resources.iter().any(|r| r.name == "chat");
+        let bits = welcome_bits(mod_v1, h.wanted);
         let mut welcome = ServerMsg::Welcome {
             id: h.ids.get(&key).copied().unwrap_or(h.next_id), players: others, world: h.world_now(),
-            objects: Vec::new(), resources, street_session, things, mod_v1: crate::world::accepted(mod_v1), vehicle_looks: Some(true),
+            objects: Vec::new(), resources, street_session, things, mod_v1: bits, vehicle_looks: Some(true),
             same_build: builds.same.then_some(crate::BUILD),
         };
         let base = crate::proto::checked_body(&welcome, crate::proto::MAX_MESSAGE).map_err(|e| e.to_string())?.len();
@@ -2558,6 +2569,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
             raw_pose:None,
             driver_hold:None,
             seat_parent: None,
+            wanted: None,
             passenger_at: None,
             driver_at: None,
             seat: crate::proto::NO_SEAT,
@@ -2576,7 +2588,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
             feed: Feed::default(),
             out: Outbox::new(conn.clone(), GATHER),
             said: None,
-            mod_bits: crate::world::accepted(mod_v1).unwrap_or(0),
+            mod_bits: bits.unwrap_or(0),
             build,
             mod_view: 1,
             on_foot: false,
@@ -2683,6 +2695,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
     let mut vehicle_looks = Allowance::new(Some(Limit { burst: 24.0, every: Duration::from_millis(150) }));
     let mut actions = Allowance::new(Some(Limit { burst: 3.0, every: Duration::from_millis(500) }));
     let mut samples = Allowance::new(Some(Limit { burst: 2.0, every: Duration::from_millis(200) }));
+    let mut stars = Allowance::new(Some(Limit { burst: 3.0, every: Duration::from_millis(250) }));
     let mut looks = Allowance::new(Some(Limit { burst: 8.0, every: Duration::from_millis(250) }));
     let mut deaths = Deaths::new();
     // Each resource asked for on this connection: the hash of it, how often.
@@ -2695,6 +2708,11 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
         tokio::select! {
             msg = incoming.recv() => match msg.unwrap_or(Ok(None)) {
                 Ok(Some(msg)) => match msg {
+                    ClientMsg::Wanted { object, level } => {
+                        if stars.take() && level <= 6 {
+                            hub(&shared).report_wanted(id, session, object, level);
+                        }
+                    }
                     ClientMsg::Things { action } => {
                         if actions.take() { hub(&shared).thing_action(id, session, action); }
                     }
@@ -3052,6 +3070,9 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                             peer.raw_pose=Some((raw,Instant::now()));
                             peer.last_state_seq=Some(state.seq);
                             peer.mobility.sample(state.time, state.flags);
+                            if peer.seat_parent != admitted || !peer.alive || state.flags & crate::proto::flags::IN_VEHICLE == 0 {
+                                peer.wanted = None;
+                            }
                             peer.seat_parent=admitted;
                             let driving=crate::proto::flags::IN_VEHICLE | crate::proto::flags::DRIVER;
                             peer.driver_at=(admitted.is_some() && state.seat == -1 && state.flags & driving == driving).then(Instant::now);
@@ -3159,6 +3180,15 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
     Ok(())
 }
 
+/// The optional features this server takes up with a game that offered
+/// `offered`. Without wanted levels it leaves out SHARED_WANTED: the game
+/// then keeps the police away, as on a server from before them.
+fn welcome_bits(offered: Option<u32>, wanted: bool) -> Option<u32> {
+    let bits = crate::world::accepted(offered)?;
+    let bits = if wanted { bits } else { bits & !crate::world::SHARED_WANTED };
+    (bits != 0).then_some(bits)
+}
+
 fn join_zone(key: &str, held: Option<(&str, u32)>) -> u32 {
     match held {
         Some((owner, zone)) if owner == key => zone,
@@ -3196,6 +3226,19 @@ fn depart(shared: &Shared, me: &PlayerInfo, connection: usize, log: &Log) -> boo
     for o in handed { log(format!("object {} handed to #{} (#{id} left)", o.id, o.owner)); }
     for oid in removed { log(format!("object {oid} removed (no one left)")); }
     true
+}
+
+#[test]
+fn a_server_without_wanted_levels_leaves_shared_wanted_out() {
+    use crate::world::{COMPACT_POSE, COMPACT_STATE, SHARED_WANTED, offer};
+    let all = offer();
+    assert_eq!(welcome_bits(all, true), all);
+    assert_ne!(welcome_bits(all, true).unwrap() & SHARED_WANTED, 0);
+    assert_eq!(welcome_bits(all, false), Some(COMPACT_POSE | COMPACT_STATE));
+    assert_eq!(welcome_bits(Some(SHARED_WANTED), true), Some(SHARED_WANTED));
+    assert_eq!(welcome_bits(Some(SHARED_WANTED), false), None, "nothing left: as an old server");
+    assert_eq!(welcome_bits(None, true), None);
+    assert!(ServerOptions::default().wanted, "on by default");
 }
 
 #[test]

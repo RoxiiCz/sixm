@@ -200,6 +200,7 @@ struct Net {
     client: Option<Client>,
     story_notice: Option<Instant>,
     send_gate: crate::takeoff::SenderThrottle,
+    wanted: crate::wanted::Sharing,
     seq: u32,
     /// A path being recorded: the file, when it started, points so far.
     record: Option<(std::fs::File, Instant, u32, String)>,
@@ -218,6 +219,7 @@ static NET: Mutex<Net> = Mutex::new(Net {
     progress: JoinProgress::Quiet,
     story_notice: None,
     send_gate: crate::takeoff::SenderThrottle::new(SEND_EVERY),
+    wanted: crate::wanted::Sharing::new(),
     seq: 0,
     record: None,
     server: None,
@@ -663,6 +665,7 @@ pub fn disconnect_and_clear(m: &Mod) -> bool {
 /// anew), so keeping them left each car and person twice once it sent them
 /// again (2026-12-12).
 fn clear_replicas(m: &Mod) {
+    net().wanted.stop(m);
     crate::tp::disconnected(m);
     puppets::purge_streamed(m);
     objects::clear(m);
@@ -1089,6 +1092,7 @@ pub fn tick(m: &Mod) {
     if CLEAR_ON_TICK.swap(false, Ordering::AcqRel) { clear_replicas(m); }
     autojoin_tick(m);
     let mut n = net();
+    n.wanted.maintain(m, Instant::now());
     if n.client.is_none() { npcs::retry_restore(m); }
     let mut dropped = None;
     let mut progress = n.progress;
@@ -1418,6 +1422,7 @@ pub fn tick(m: &Mod) {
         // throttle and re-anchor the cadence from now.
         n.send_gate.mark_sent(Instant::now(), state, takeoff_bypass && !due);
     }
+    let n = &mut *n;
     let Some(client) = n.client.as_ref() else { return };
     // Mid-teleport the game has enough to load: nothing of others' is made.
     // Only the car that travels goes on being shared.
@@ -1437,7 +1442,7 @@ pub fn tick(m: &Mod) {
     let shared = objects::vehicles(&view);
     // Each part timed: a 7 s tick (2026-12-11) could not say which part.
     // Observe death, loss and respawn before draining any prior contact.
-    let body = view.id.and_then(|_| crate::timed(m, "net/combat", || combat::tick(m, client, &view)));
+    let body = view.id.and_then(|_| crate::timed(m, "net/combat", || combat::tick(m, client, &view, &mut n.wanted)));
     let mut aimed = None;
     let action = combat::action(m, client, body, &mut aimed);
     let (mut hits, throws) = crate::timed(m, "net/puppets", || puppets::fighting_tick(m, &view, local, &shared, action, firing, body.zip(aimed)));
@@ -1457,6 +1462,7 @@ pub fn tick(m: &Mod) {
         }
         crate::timed(m, "net/objects", || objects::tick(m, client, &view));
         crate::timed(m, "net/radio", || crate::radio::tick(m, client, &view));
+        n.wanted.tick(m, client, &view);
         crate::timed(m, "net/doubles", || crate::parked::sweep_doubles(m));
         crate::timed(m, "net/npcs", || npcs::tick(m, client, &view));
         // Bodies: each pose names its rig and goes only on a puppet of the

@@ -18,7 +18,7 @@ No software is free of mistakes: if you find a way around it, please report it a
 | | A server's scripts and pages |
 |---|---|
 | Programs, DLLs | No. SixM gives scripts and pages nothing that starts or loads one |
-| Your files | No. They read only the files that came with them, and FiveM resources their own small notes |
+| Your files | No. They read only the files that came with them, and FiveM resources their own small notes, kept apart for each server |
 | The internet | Scripts talk only to that server. For pages, the built-in browser is set to block network requests; their own files and scripts are answered inside SixM |
 | Camera, microphone, clipboard, location | No for pages. Voice chat is SixM's own and has its own switch |
 | SixM's updates | No. Those come only from us, signed |

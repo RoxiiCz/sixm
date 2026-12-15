@@ -10,7 +10,9 @@
 //!   whose port is the one to join at the address the answer came from.
 //!
 //! Only private addresses are answered, and an answer proves nothing: a join
-//! still checks the server's certificate against the fingerprint.
+//! still checks the server's certificate against the fingerprint. A join by
+//! address alone has no fingerprint to check, so it takes an answer only from
+//! this PC ([`may_join`]).
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -303,9 +305,39 @@ pub fn ask(what: &str) -> Vec<Listed> {
     found
 }
 
+/// Whether a join may go to `found`, an answer to [`ask`]. Named by its
+/// certificate or code (`named`), it is joined with that certificate pinned,
+/// so any answer that names it will do. Asked for by address alone, nothing
+/// is checked at the join, and anyone on the network may answer: only a
+/// server on this PC is taken then.
+pub(crate) fn may_join(named: Option<&str>, found: &Listed) -> bool {
+    match named {
+        Some(w) => crate::meet::means(w, &found.listing.fingerprint),
+        None => found.join.parse::<SocketAddr>().is_ok_and(|a| a.ip().to_canonical().is_loopback()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_join_by_address_alone_takes_only_a_server_on_this_pc() {
+        let found = |join: &str| Listed {
+            listing: Listing { fingerprint: "ab".repeat(32), ..Default::default() },
+            key: String::new(),
+            join: join.into(),
+            seen: 0,
+        };
+        // Anyone in the home (or the café) can answer an address.
+        assert!(!may_join(None, &found("192.168.1.20:30120")));
+        assert!(!may_join(None, &found("not an address")));
+        assert!(may_join(None, &found("127.0.0.1:30120")));
+        assert!(may_join(None, &found("[::1]:30120")));
+        // Named by its certificate, it is joined with that certificate pinned.
+        assert!(may_join(Some(&"AB".repeat(32)), &found("192.168.1.20:30120")));
+        assert!(!may_join(Some(&"cd".repeat(32)), &found("127.0.0.1:30120")));
+    }
 
     fn about(name: &str, fp: &str) -> About {
         let a = About::default();

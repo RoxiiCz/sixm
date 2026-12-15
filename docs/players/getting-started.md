@@ -51,6 +51,11 @@ by the address and fingerprint, separated by a space. An address alone
 doesn't verify the server. Only join servers you trust. Read
 [what you share](privacy.md) before you join.
 
+**Server on another PC in your home?** Its internet address alone no
+longer finds it there, because anyone on your network could answer in its
+place. Pick it in the list, use its invite code, give its fingerprint with
+the address, or use its address in your home network instead.
+
 ## Connected but alone?
 
 With the supplied chat resource, **free roam** normally uses zone 0.

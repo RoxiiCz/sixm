@@ -401,7 +401,7 @@ KVP is separate from `store`. Keep the serialized map within 1 MiB. NoSync names
 | `GetResourceKvpString` | `key` | String or nil. | `GetResourceKvpString("label")` |
 | `GetResourceKvpInt` | `key` | Floored number or 0. | `GetResourceKvpInt("n")` |
 | `GetResourceKvpFloat` | `key` | Number or 0. | `GetResourceKvpFloat("n")` |
-| `SetResourceKvp` | `key, value` | Void. Converts to string. | `SetResourceKvp("label","ok")` |
+| `SetResourceKvp` | `key, value` | Void. Converts to string. Kept for each server apart: a resource of the same name on another server doesn't see it. | `SetResourceKvp("label","ok")` |
 | `SetResourceKvpNoSync` | `key, value` | Void. Converts to string. | `SetResourceKvpNoSync("label","ok")` |
 | `SetResourceKvpInt` | `key, value` | Void. Floors number; fallback 0. | `SetResourceKvpInt("n",2)` |
 | `SetResourceKvpIntNoSync` | `key, value` | Void. Floors number; fallback 0. | `SetResourceKvpIntNoSync("n",2)` |
