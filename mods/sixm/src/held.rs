@@ -570,8 +570,8 @@ pub fn tick(m: &Mod) {
     s.trial = s.trial.filter(|t| now < t.1);
     let given = given();
     if let (Some(me), Some(prop)) = (me, given) {
-        // Id 0 is never the server's; rev apart from a trial's bone.
-        want.push(Want { key: Key { id: 0, rev: u64::MAX, ped: me }, prop, away: 0.0 });
+        // Never the server's number, and apart from a trial's (0).
+        want.push(Want { id: u64::MAX, prop, on: On::Body(me), away: 0.0 });
     }
     if let (Some(me), Some((prop, _))) = (me, s.trial) {
         // Id 0 is never the server's.
