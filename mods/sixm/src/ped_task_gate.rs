@@ -15,8 +15,23 @@ const CHECKS: [(Condition, bool); 5] = [
     (Condition::GettingUp, false),
 ];
 
-pub(super) fn ready(mut ask: impl FnMut(Condition) -> Option<bool>) -> bool {
-    CHECKS.into_iter().all(|(condition, expected)| ask(condition) == Some(expected))
+pub(super) fn block(mut ask: impl FnMut(Condition) -> Option<bool>) -> Option<&'static str> {
+    CHECKS.into_iter().find_map(|(condition, expected)| match ask(condition) {
+        Some(value) if value == expected => None,
+        None => Some("unreadable"),
+        Some(_) => Some(match condition {
+            Condition::Present => "missing",
+            Condition::DeadOrDying => "dead_or_dying",
+            Condition::Ragdoll => "ragdoll",
+            Condition::Falling => "falling",
+            Condition::GettingUp => "getting_up",
+        }),
+    })
+}
+
+#[cfg(test)]
+fn ready(ask: impl FnMut(Condition) -> Option<bool>) -> bool {
+    block(ask).is_none()
 }
 
 #[cfg(test)]

@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use larp_mod_api::{Guid, Mod, Vector3, game};
 
 mod anim;
+mod car_lights;
 mod entry_hook;
 mod game_home;
 mod game_phone;
@@ -41,6 +42,7 @@ mod code_patch;
 mod native_guards;
 mod limp_guard;
 mod native_task_order;
+mod car_doors;
 mod damage;
 mod discord;
 mod paint_factory;
@@ -139,6 +141,7 @@ mod markers;
 mod roam;
 mod resources;
 mod god;
+mod ragdoll;
 mod script_map;
 mod tp;
 mod ui;
@@ -151,15 +154,18 @@ mod spawn_trace;
 mod walk;
 mod wanted;
 mod world;
+mod labels;
 mod nameplates;
 mod chat_ids;
 mod playerblips;
 mod race;
+mod seat;
 mod race_organizers;
 mod list_menu;
 mod game_interaction;
 mod game_prompt;
 mod script_markers;
+mod world_markers;
 mod sky_cam;
 mod killer_cam;
 mod fx_trace;
@@ -170,10 +176,11 @@ mod leftovers;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn larp_mod_main(api: &'static larp_mod_api::Api) {
+    let provider = api.log as *const ();
     story::host(api);
     let api = native_task_order::wrap(api);
     if let Some(m) = Mod::new(api, "sixm") {
-        main(m);
+        main(m, provider);
     } else {
         (api.log)(c"sixm".as_ptr(), c"larp is older than this mod's larp-mod-api; not started".as_ptr());
     }
@@ -294,7 +301,7 @@ pub(crate) fn timed<R>(m: &Mod, what: &'static str, f: impl FnOnce() -> R) -> R 
     r
 }
 
-fn main(m: Mod) {
+fn main(m: Mod, provider: *const ()) {
     // First: a watcher thread an older copy left behind wakes in freed code.
     let ended = titlecrash::end_old_watchers();
     if ended > 0 {
@@ -393,6 +400,7 @@ fn main(m: Mod) {
         low_fps::part(frame, "things", || things::tick(&ticker));
         timed(&ticker, "held", || held::tick(&ticker));
         timed(&ticker, "anim", || anim::tick_own(&ticker));
+        timed(&ticker, "car lights", || car_lights::tick(&ticker));
         timed(&ticker, "phone", || game_phone::tick(&ticker));
         timed(&ticker, "home", || game_home::tick(&ticker));
         timed(&ticker, "text", game_text::tick);
@@ -408,7 +416,7 @@ fn main(m: Mod) {
         low_fps::part(frame, "rig", || rig::drive::tick(&ticker));
         low_fps::end(frame);
     });
-    update::start(&m);
+    update::start(&m, provider);
     m.on_unload(update::stop);
     m.on_unload(titlecrash::stop);
     ending::start(&m);

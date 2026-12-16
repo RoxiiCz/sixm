@@ -1730,10 +1730,10 @@ pub fn readable_pub(at: usize, len: usize) -> bool {
 
 /// `len` bytes at `at` can be read: a byte of each page is. Never with
 /// `VirtualQuery` here: for one address it walks every used page of the region
-/// around it, 3.6 ms a GB. In the title's heap that was 45 ms a question and
-/// two questions for one native's answer, so a game stood at a few frames a
-/// second near one car or person (2026-12-14). A copy of one byte asks only
-/// for that page.
+/// around it: up to 24 ms a question measured in the title (2026-12-14), and a
+/// native's answer takes up to three. Likely what held a player's game in
+/// 45 ms steps near others. A copy of one byte asks only for that page. The
+/// bytes may lie in more than one allocation: copy them, don't make a slice.
 fn readable(at: usize, len: usize) -> bool {
     use windows_sys::Win32::System::{Diagnostics::Debug::ReadProcessMemory, Threading::GetCurrentProcess};
     let Some(last) = at.checked_add(len.saturating_sub(1)).filter(|&l| at >= 0x10000 && l < 0x7FFF_FFFF_0000) else {

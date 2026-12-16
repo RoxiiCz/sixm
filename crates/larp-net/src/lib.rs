@@ -20,6 +20,7 @@ mod compact_state;
 mod feed;
 pub mod fluxer;
 pub mod group_slots;
+pub mod host_release;
 pub mod identity;
 mod keyfile;
 mod line;
@@ -658,6 +659,31 @@ mod tests {
         drop(server);
     }
 
+    /// The weapon a player holds is the one their last state said: none
+    /// before the first state, none for 0 (none known), gone with the player.
+    #[test]
+    fn the_weapon_in_hand_follows_the_last_state() {
+        let (_rt, server, addr) = serve();
+        let handle = server.handle();
+        let c = Client::connect(&addr, "armed", Identity::generate().unwrap()).unwrap();
+        let id = id_of(&c);
+        assert_eq!(handle.weapon(id), None, "nothing said yet");
+        assert_eq!(handle.weapon(id + 1000), None, "no such player");
+        let pistol = 0x362c_337e;
+        c.send_state(PlayerState { seq: 1, weapon: pistol, ..PlayerState::default() });
+        until(|| handle.weapon(id) == Some(pistol));
+        // The 64 bits a state can carry are kept whole; it is only their game's word.
+        c.send_state(PlayerState { seq: 2, weapon: u64::MAX, ..PlayerState::default() });
+        until(|| handle.weapon(id) == Some(u64::MAX));
+        c.send_state(PlayerState { seq: 3, weapon: 0, ..PlayerState::default() });
+        until(|| handle.weapon(id) == None);
+        c.send_state(PlayerState { seq: 4, weapon: pistol, ..PlayerState::default() });
+        until(|| handle.weapon(id) == Some(pistol));
+        c.close();
+        until(|| handle.player(id).is_none());
+        assert_eq!(handle.weapon(id), None, "gone with the player");
+    }
+
     /// Voice channels carry a talker to their members in the zone whatever
     /// the distance, once each, and to no one else.
     #[test]
@@ -1228,6 +1254,7 @@ mod tests {
         let car = wait_for(&a, |v| !v.objects.is_empty()).objects.keys().next().copied().unwrap();
         std::thread::sleep(Duration::from_millis(200));
         let push = Impact {
+            shove_id: None,
             target: EntityRef::Object(car),
             kind: ImpactKind::Push,
             damage: 0,
@@ -1555,6 +1582,134 @@ mod tests {
     }
 
     #[test]
+    fn a_script_sets_looks_for_a_game_that_brings_its_car_to_them_and_only_that_game() {
+        let (_rt, server, addr) = serve();
+        let handle = server.handle();
+        let a = Client::connect(&addr, "Looks owner", Identity::generate().unwrap()).unwrap();
+        let b = Client::connect(&addr, "Looks observer", Identity::generate().unwrap()).unwrap();
+        let old =
+            Client::connect_without_car_looks(&addr, "Old owner", Identity::generate().unwrap())
+                .unwrap();
+        let (owner, old_id) = (id_of(&a), id_of(&old));
+        wait_for(&b, |v| v.players.len() == 2);
+        // What each game was told it agreed to: the new ones the bit, the old one not.
+        assert_eq!(wait_for(&a, |_| true).mod_bits & world::CAR_LOOKS, world::CAR_LOOKS);
+        assert_eq!(wait_for(&old, |_| true).mod_bits & world::CAR_LOOKS, 0);
+        a.spawn_object(ObjectKind::Vehicle, 0x3d45, [0.0; 3], 0.0);
+        old.spawn_object(ObjectKind::Vehicle, 0x3d46, [0.0; 3], 0.0);
+        let cars = wait_for(&b, |v| v.objects.len() == 2).objects;
+        let (car, old_car) = (
+            cars.values().find(|o| o.owner == owner).unwrap().clone(),
+            cars.values().find(|o| o.owner == old_id).unwrap().clone(),
+        );
+        let set = |kit: u32, item: u32, dirt: Option<u8>| VehicleLooks {
+            kit,
+            parts: vec![
+                (VEHICLE_LOOKS_SLOT_PAINT_PRIMARY, item),
+                (0x8cb8_1681, 0x2002),
+            ],
+            dirt_level: dirt,
+            ..VehicleLooks::default()
+        };
+
+        // Another player cannot restyle a car that is not theirs: its looks are the server's to set.
+        b.vehicle_looks(
+            car.id,
+            VehicleLooks {
+                version: 1,
+                model: car.model,
+                kit: 9,
+                preset: 0,
+                parts: vec![(1, 2)],
+                ..VehicleLooks::default()
+            },
+        );
+        // A script can; the owner and everyone else are told, and the version steps.
+        assert_eq!(
+            handle.set_car_looks(car.id, set(7, 0x1001, Some(30))),
+            Ok(1)
+        );
+        for c in [&a, &b] {
+            let seen = wait_for(c, |v| {
+                v.objects.get(&car.id).is_some_and(|o| o.looks.is_some())
+            })
+            .objects[&car.id]
+                .looks
+                .clone()
+                .unwrap();
+            assert_eq!(
+                (seen.version, seen.model, seen.kit, seen.dirt_level),
+                (1, car.model, 7, Some(30))
+            );
+            assert_eq!(seen.parts[0], (VEHICLE_LOOKS_SLOT_PAINT_PRIMARY, 0x1001));
+        }
+        assert_eq!(
+            handle.set_car_looks(car.id, set(7, 0x1001, Some(30))),
+            Ok(1),
+            "the same looks are no revision"
+        );
+        assert_eq!(
+            handle.set_car_looks(car.id, set(7, 0x1002, Some(30))),
+            Ok(2)
+        );
+        wait_for(&a, |v| {
+            v.objects
+                .get(&car.id)
+                .and_then(|o| o.looks.as_ref())
+                .is_some_and(|l| l.version == 2)
+        });
+        assert_eq!(handle.car_looks(car.id).map(|l| l.version), Some(2));
+        // The same looks again told nobody: each game was sent version 1, then 2, and no second 1.
+        for c in [&a, &b] {
+            let mut sent = Vec::new();
+            until(|| {
+                sent.extend(c.events().into_iter().filter_map(|e| match e {
+                    Event::Object(o) if o.id == car.id => o.looks.map(|l| l.version),
+                    _ => None,
+                }));
+                sent.last() == Some(&2)
+            });
+            assert_eq!(sent, [1, 2], "an unchanged set sends nothing");
+        }
+        // The owner's own later readings still go through, above the script's version.
+        a.vehicle_looks(
+            car.id,
+            VehicleLooks {
+                version: 3,
+                model: car.model,
+                ..set(7, 0x1003, None)
+            },
+        );
+        wait_for(&b, |v| {
+            v.objects
+                .get(&car.id)
+                .and_then(|o| o.looks.as_ref())
+                .is_some_and(|l| l.version == 3)
+        });
+        assert_eq!(handle.set_car_looks(car.id, set(7, 0x1004, None)), Ok(4));
+
+        // A game from before this cannot be trusted to bring its car to the looks: refused, nothing stored or sent.
+        assert_eq!(
+            handle.set_car_looks(old_car.id, set(7, 0x1001, None)),
+            Err("its owner's game is too old to take looks")
+        );
+        assert_eq!(handle.car_looks(old_car.id), None);
+        assert_eq!(
+            handle.set_car_looks(9999, set(7, 0x1001, None)),
+            Err("no such object")
+        );
+        assert_eq!(
+            handle.set_car_looks(car.id, set(0, 0, None)),
+            Err("a hash is not valid")
+        );
+        assert_eq!(
+            handle.set_car_looks(car.id, set(0, 0x1001, None)),
+            Err("a kit is needed")
+        );
+        assert_eq!(handle.car_looks(car.id).map(|l| l.version), Some(4));
+    }
+
+    #[test]
     fn manual_vehicle_paint_relays_and_replays_to_late_joiner() {
         let (_rt, _server, addr) = serve();
         let join = |name| Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();
@@ -1809,7 +1964,7 @@ mod tests {
         let c = Client::connect(&server.addr.to_string(), "off", Identity::generate().unwrap()).unwrap();
         let v = wait_for(&c, |v| v.id.is_some());
         assert_eq!(v.mod_bits & world::SHARED_WANTED, 0, "the game keeps the police away");
-        assert_eq!(v.mod_bits, world::COMPACT_POSE | world::COMPACT_STATE, "the other features stay");
+        assert_eq!(v.mod_bits, world::SHOVE | world::COMPACT_POSE | world::COMPACT_STATE | world::CAR_LOOKS, "the other features stay");
         // The default server takes it up.
         let (_rt, _on, addr) = serve();
         let c = Client::connect(&addr, "on", Identity::generate().unwrap()).unwrap();

@@ -180,6 +180,13 @@ pub fn set_engine(m: &Mod, vehicle: Guid, on: bool) {
     m.call(n::SET_VEHICLE_ENGINE_ON, &Args::new().guid(vehicle).bool(on).bool(true).bool(!on));
 }
 
+/// Lets a seated driver start `vehicle` again after [`set_engine`] switched it off. The engine
+/// stays as it is now.
+pub fn allow_engine_start(m: &Mod, vehicle: Guid) {
+    let on = engine_running(m, vehicle);
+    m.call(n::SET_VEHICLE_ENGINE_ON, &Args::new().guid(vehicle).bool(on).bool(true).bool(false));
+}
+
 /// Keeps a copy of someone's car in one piece: what breaks off it is its
 /// owner's game's to say (only body health and broken parts are shared, in
 /// `damage`), and pieces broken off here only differ from theirs. Parts torn off copies also faulted the game.
@@ -1401,8 +1408,12 @@ mod ped_task_gate;
 /// the title, and its task helper then faults reading the ped back
 /// (title+0x13B42CF; larp lets that fault pass a few times a run).
 pub fn can_take_task(m: &Mod, ped: Guid) -> bool {
+    task_block(m, ped).is_none()
+}
+
+pub(crate) fn task_block(m: &Mod, ped: Guid) -> Option<&'static str> {
     use ped_task_gate::Condition::*;
-    ped_task_gate::ready(|condition| match condition {
+    ped_task_gate::block(|condition| match condition {
         Present => existence(m, ped),
         DeadOrDying => m.call(n::IS_PED_DEAD_OR_DYING, &Args::new().guid(ped).bool(true)).map(|r| r.bool()),
         Ragdoll => m.call(n::IS_PED_RAGDOLL, &Args::new().guid(ped)).map(|r| r.bool()),

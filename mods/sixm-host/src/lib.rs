@@ -10,6 +10,10 @@ mod mods;
 mod world;
 mod host;
 
+// Increment for every distinct released host, independent of the client build.
+#[unsafe(no_mangle)]
+pub static SIXM_HELPER_VERSION: [u8; 24] = *b"SIXM-HOST-V1:0000000001;";
+
 static EXISTING_API_HOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// API-enabled runners may scan the bridge alongside the client. Let their

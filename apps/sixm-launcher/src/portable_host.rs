@@ -36,6 +36,17 @@ fn install_bytes(
     expected: &str,
     game_is_running: impl Fn() -> Result<bool, String>,
 ) -> Result<(), String> {
+    install_proven(dest, bytes, expected, super::RELEASE_KEY, game_is_running)
+}
+
+fn install_proven(
+    dest: &Path,
+    bytes: &[u8],
+    expected: &str,
+    key: &str,
+    game_is_running: impl Fn() -> Result<bool, String>,
+) -> Result<(), String> {
+    use larp_net::host_release::{verified, version};
     verify_bytes(bytes, expected)?;
     let old = match super::read(dest, super::DLL_LIMIT) {
         Ok(bytes) => Some(bytes),
@@ -44,6 +55,22 @@ fn install_bytes(
     };
     if old.as_deref() == Some(bytes) {
         return Ok(());
+    }
+    if let Some(installed) = old.as_deref().filter(|b| b.starts_with(b"MZ")) {
+        let invalid = |_| "Cannot establish the helper version. Keep both files and use the latest SixM launcher to repair.".to_owned();
+        let previous = version(installed).map_err(invalid)?;
+        let bundled = version(bytes).map_err(invalid)?;
+        if previous != 0 && previous >= bundled {
+            // A version marker by itself proves nothing. Do not overwrite or
+            // start with an undocumented version or a conflicting build.
+            if previous > bundled
+                && dest.parent().is_some_and(|folder| verified(folder, installed, key))
+            {
+                crate::say!("Keeping newer, release-verified SixM helper {previous}.");
+                return Ok(());
+            }
+            return Err("A different, equal or newer SixM helper could not be verified against this launcher. It was not replaced. Get the latest SixM launcher.".into());
+        }
     }
     if game_is_running()? {
         return Err("LARP started during installation; the SixM host was not changed. Close the game and rerun the launcher.".into());
@@ -62,6 +89,50 @@ fn install_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn helper(n: u32) -> Vec<u8> {
+        let mut bytes = vec![0; 4096];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[64..88].copy_from_slice(format!("SIXM-HOST-V1:{n:010};").as_bytes());
+        bytes
+    }
+
+    #[test]
+    fn two_pinned_plays_preserve_the_verified_newer_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let mods = dir.path();
+        let host = mods.join("sixm_host.dll");
+        let client = mods.join("sixm.dll");
+        let old = helper(1);
+        let new = helper(2);
+        let key = larp_net::Identity::generate().unwrap();
+        let hash = sha256_hex(&new);
+        let signed = serde_json::json!({
+            "build": 200, "sha256": sha256_hex(b"newer client"), "host_sha256": hash
+        }).to_string();
+        let proof = mods.join(format!(".sixm-host-{hash}.proof"));
+        fs::write(&proof, serde_json::to_vec(&(&signed, key.sign_hex(signed.as_bytes()))).unwrap()).unwrap();
+        fs::write(&client, b"pinned client").unwrap();
+        fs::write(&host, &new).unwrap();
+        larp_net::same_build::pin(mods, 193).unwrap();
+        let install = || install_proven(&host, &old, &sha256_hex(&old), &key.public_hex(), || Ok(false));
+        for _ in 0..2 {
+            super::super::forget_server_build(super::super::Act::Play, mods);
+            super::super::update(mods, || Ok(false)).unwrap();
+            install().unwrap();
+            assert_eq!(fs::read(&host).unwrap(), new);
+            assert_eq!(fs::read(&client).unwrap(), b"pinned client");
+            assert_eq!(larp_net::same_build::pinned(mods), Some(193));
+        }
+        fs::write(&proof, b"bad signature").unwrap();
+        assert!(install().is_err());
+        assert_eq!(fs::read(&host).unwrap(), new);
+        let mut conflict = old.clone();
+        conflict[90] = 7;
+        fs::write(&host, &conflict).unwrap();
+        assert!(install().is_err());
+        assert_eq!(fs::read(&host).unwrap(), conflict);
+    }
 
     #[test]
     fn repairs_the_installed_copy_and_preserves_other_mods() {

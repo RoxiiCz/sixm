@@ -322,6 +322,11 @@ pub fn hold(m: &Mod, owner: &str, on: bool) -> bool {
     true
 }
 
+/// Whether any resource's `health.hold` keeps our player down now.
+pub fn held() -> bool {
+    combat().holds.any()
+}
+
 /// A resource stopped, failed to start, or unloaded: its hold goes.
 pub fn release_hold(owner: &str) {
     combat().holds.release(owner);
@@ -409,6 +414,17 @@ pub fn event(m: &Mod, client: &Client, view: &View, e: &Event) {
     };
     match *e {
         Event::Impact { from, ref impact } => {
+            // Never fall through to damage, health counters or kill attribution,
+            // including when the peer proposed malformed motion.
+            if impact.player_push() {
+                if impact.shove_id.is_some() && impact.valid_shove() && matches!(impact.target, EntityRef::Player(id) if Some(id)==view.id)
+                    && view.players.contains_key(&from) && Some(from) != view.id
+                    && view.states.get(&from).is_some_and(|(s,_)| s.health>0 && s.flags & (larp_net::flags::DEAD | larp_net::flags::IN_VEHICLE)==0)
+                    && combat().dead.is_none()
+                    && let (Some(me),Some(actor)) = (game::player_ped(m),puppets::ped_of(from))
+                { fall::shove(m, me, actor, from, impact); }
+                return;
+            }
             // On one of our NPCs: its owner's job is ours.
             let source = puppets::ped_of(from).filter(|&ped| world::exists(m, ped));
             if crate::npcs::apply(m, impact, source) || crate::objects::apply(m, impact) {
@@ -842,6 +858,8 @@ fn contact_life_requires_continuous_positive_observation() {
     assert_eq!(owner_dead(Some(false), None), None);
 }
 
+pub(crate) fn attacking(actor: Guid) -> bool { fight_kind::attack(actor) == Some(true) }
+
 pub fn action(m: &Mod, client: &Client, observed: Option<Guid>, aimed: &mut Option<Guid>) -> Option<u64> {
     let Some(player) = observed else {
         invalidate_body();
@@ -1142,6 +1160,10 @@ pub(crate) fn apply_world(m: &Mod, view: &View) {
 /// Impacts our player gave puppets this tick: to their players.
 pub fn hits_given(m: &Mod, client: &Client, hits: &[Impact]) {
     for i in hits {
+        if i.player_push() {
+            if i.valid_shove() { client.impact(*i); }
+            continue;
+        }
         let mut outgoing = *i;
         if outgoing.ragdoll {
             if outgoing.damage <= 0 { continue; }

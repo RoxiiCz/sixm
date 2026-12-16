@@ -151,7 +151,7 @@ pub(crate) fn translate(source: &str) -> (String, Names) {
         if c == b'-' && b.get(i + 1) == Some(&b'-') {
             i = match (b.get(i + 2) == Some(&b'[')).then(|| long(i + 2)).flatten() {
                 Some(n) => long_end(i + 4 + n, n),
-                None => b[i..].iter().position(|c| *c == b'\n').map_or(b.len(), |p| i + p),
+                None => b[i..].iter().position(|c| matches!(c, b'\r' | b'\n')).map_or(b.len(), |p| i + p),
             };
             out.extend_from_slice(&b[from..i]);
             continue;
@@ -163,13 +163,36 @@ pub(crate) fn translate(source: &str) -> (String, Names) {
         }
         if c == b'"' || c == b'\'' || c == b'`' {
             i += 1;
-            while i < b.len() && b[i] != c && !(b[i] == b'\n' && c != b'`') {
-                i += if b[i] == b'\\' { 2 } else { 1 };
+            while i < b.len() && b[i] != c {
+                if b[i] == b'\\' {
+                    i += 1;
+                    match b.get(i).copied() {
+                        Some(b'z') if c != b'`' => {
+                            i += 1;
+                            while b.get(i).is_some_and(u8::is_ascii_whitespace) {
+                                i += 1;
+                            }
+                        }
+                        Some(first @ (b'\r' | b'\n')) => {
+                            i += 1;
+                            if b.get(i).is_some_and(|&next| matches!(next, b'\r' | b'\n') && next != first) {
+                                i += 1;
+                            }
+                        }
+                        Some(_) => i += 1,
+                        None => break,
+                    }
+                } else if matches!(b[i], b'\r' | b'\n') && c != b'`' {
+                    break;
+                } else {
+                    i += 1;
+                }
             }
+            let closed = b.get(i) == Some(&c);
             i = (i + 1).min(b.len());
             let inner = &b[from + 1..(i - 1).max(from + 1)];
             // A hash is a plain name: anything else is left to Luau.
-            if c == b'`' && !inner.iter().any(|c| matches!(c, b'{' | b'\n' | b'\\')) {
+            if c == b'`' && closed && !inner.iter().any(|c| matches!(c, b'{' | b'\n' | b'\\')) {
                 out.extend_from_slice(format!("({})", joaat(&String::from_utf8_lossy(inner))).as_bytes());
             } else {
                 out.extend_from_slice(&b[from..i]);

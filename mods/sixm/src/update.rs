@@ -181,7 +181,8 @@ fn ask(s: &mut State, manual: bool) -> String {
     PROGRESS.got.store(0, Ordering::Relaxed);
     PROGRESS.total.store(0, Ordering::Relaxed);
     match std::thread::Builder::new().name("sixm-update".into()).spawn(move || {
-        let extras = Extras { keep: keep.as_deref(), progress: Some(&PROGRESS) };
+        let mods = std::env::var_os("LARP_MODS").map(PathBuf::from);
+        let extras = Extras { keep: keep.as_deref(), host_receipts: mods.as_deref(), progress: Some(&PROGRESS) };
         // The first check also finds what an earlier run downloaded and
         // the game closed on before it was installed.
         if first { first_check(&from, KEY, BUILD, extras) } else { check_with(&from, KEY, have, prior.as_ref(), extras) }
@@ -202,13 +203,19 @@ fn ask(s: &mut State, manual: bool) -> String {
         }
     }
 }
-pub fn start(m: &Mod) {
+#[cfg(windows)]
+#[path = "host_update.rs"]
+mod helper;
+
+pub fn start(m: &Mod, _provider: *const ()) {
     std::sync::LazyLock::force(&LOADED);
     let _ = KEEP.set(m.data_dir().join("update"));
     server::start(m);
     if off(m) {
         return say(m, "updates are off (no-update.txt)".into());
     }
+    #[cfg(windows)]
+    helper::start(m, _provider);
     ask(&mut state(), false);
 }
 // A check includes the download. Only forward progress buys more time;
@@ -395,6 +402,8 @@ mod join_tests {
 }
 
 pub fn tick(m: &Mod, playing: bool) {
+    #[cfg(windows)]
+    helper::show_notice(m);
     let done = {
         let mut s = state();
         // Install runs with no check in flight. Don't let a later poll overwrite
@@ -626,6 +635,8 @@ fn manual(m: &Mod, apply: bool) -> String {
 
 /// Waits for a check still running, before the DLL goes.
 pub fn stop() {
+    #[cfg(windows)]
+    helper::clear_notice();
     let check = state().check.take();
     if let Some(t) = check {
         let _ = t.join();

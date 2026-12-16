@@ -667,6 +667,7 @@ pub fn disconnect_and_clear(m: &Mod) -> bool {
 fn clear_replicas(m: &Mod) {
     net().wanted.stop(m);
     crate::tp::disconnected(m);
+    puppets::forget_far_bodies();
     puppets::purge_streamed(m);
     objects::clear(m);
     crate::vehicle_looks::reset_session();

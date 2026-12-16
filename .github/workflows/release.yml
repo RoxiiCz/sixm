@@ -58,6 +58,9 @@ jobs:
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup show
 
+      - name: The pinned host
+        run: python tools/release_ci.py host; if ($LASTEXITCODE) { exit 1 }
+
       - name: Build the menus, free roam, the mod and the server
         run: |
           # No path of the build machine inside the files.
@@ -66,11 +69,9 @@ jobs:
           cargo build --locked --release -p larp-freemode; if ($LASTEXITCODE) { exit 1 }
           $env:SIXM_FREEMODE_DLL = "$PWD\target\release\larp_freemode.dll"
           $env:SIXM_NUI_HOST_EXE = "$PWD\target\release\sixm-nui-host.exe"
+          $env:SIXM_HOST_DLL = "$PWD\release-out\sixm_host.dll"
           cargo build --locked --release -p sixm -p sixm-server --features sixm/nui-release; if ($LASTEXITCODE) { exit 1 }
           cargo build --locked --release -p larp-net --example sign-update; if ($LASTEXITCODE) { exit 1 }
-
-      - name: The pinned host
-        run: python tools/release_ci.py host; if ($LASTEXITCODE) { exit 1 }
 
       - name: Build the launcher with that host inside
         run: |
@@ -80,11 +81,17 @@ jobs:
           target\release\sixm-launcher.exe --verify-host-package; if ($LASTEXITCODE) { throw 'The launcher refuses this host.' }
           Copy-Item target\release\sixm.dll, target\release\sixm-server.exe release-out
 
+      - name: Verify the final helper before signing
+        run: |
+          python tools/verify_client_host.py release-out/sixm.dll release-out/sixm_host.dll apps/sixm-launcher/host.sha256
+          if ($LASTEXITCODE) { throw 'Client helper verification failed.' }
+
       - name: Sign the update
         env:
           RELEASE_KEY: ${{ secrets.SIXM_RELEASE_KEY }}
         run: |
           if (-not $env:RELEASE_KEY) { throw 'The release environment has no SIXM_RELEASE_KEY secret.' }
+          $env:SIXM_HOST_DLL = "$PWD\release-out\sixm_host.dll"
           $key = Join-Path $env:RUNNER_TEMP 'release.key'
           [IO.File]::WriteAllBytes($key, [Convert]::FromBase64String($env:RELEASE_KEY))
           try {

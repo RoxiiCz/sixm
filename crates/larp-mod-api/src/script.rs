@@ -7355,20 +7355,14 @@ pub mod vehicle {
         m.call(crate::natives::vehicle::_REMOVE_MOD_ITEM_FROM_VEHICLE, &Args::new().guid(vehicle).uint(item)).map(|_| ())
     }
     /// `bool IS_VEHICLE_SIREN_ON(Vehicle vehicle)`
-    ///
-    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
     pub fn is_vehicle_siren_on(m: &Mod, vehicle: Guid) -> Option<bool> {
         m.call(crate::natives::vehicle::IS_VEHICLE_SIREN_ON, &Args::new().guid(vehicle)).map(|r| r.bool())
     }
     /// `void SET_VEHICLE_SIREN(Vehicle vehicle, bool toggle)`
-    ///
-    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
     pub fn set_vehicle_siren(m: &Mod, vehicle: Guid, toggle: bool) -> Option<()> {
         m.call(crate::natives::vehicle::SET_VEHICLE_SIREN, &Args::new().guid(vehicle).bool(toggle)).map(|_| ())
     }
     /// `void _SET_EMERGENCY_VEHICLE_SIREN_STATE(Vehicle vehicle, int state, int p2, int p3)`
-    ///
-    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
     pub fn set_emergency_vehicle_siren_state(m: &Mod, vehicle: Guid, state: i32, p2: i32, p3: i32) -> Option<()> {
         m.call(crate::natives::vehicle::_SET_EMERGENCY_VEHICLE_SIREN_STATE, &Args::new().guid(vehicle).int(state).int(p2).int(p3)).map(|_| ())
     }

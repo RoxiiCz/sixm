@@ -132,11 +132,35 @@ impl Feed {
     /// whether it is kept (a player's car or a script's, not part of a
     /// game's street life). Kept ones come first: forty parked cars and
     /// passers-by nearer than the car one is racing do not put it back.
-    pub fn rank(&mut self, now: Instant, mut players: Vec<(u32, f32)>, mut objects: Vec<(u32, f32, bool, bool)>) {
+    pub fn rank(&mut self, now: Instant, players: Vec<(u32, f32)>, objects: Vec<(u32, f32, bool, bool)>) {
+        self.rank_with_margin(now, players, objects, 0.375);
+    }
+
+    fn rank_with_margin(&mut self, now: Instant, mut players: Vec<(u32, f32)>, mut objects: Vec<(u32, f32, bool, bool)>, margin: f32) {
         self.ranked = Some(now);
         let mut old = std::mem::take(&mut self.slots);
         players.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
         objects.sort_by(|a, b| b.3.cmp(&a.3).then(a.1.total_cmp(&b.1)).then(a.0.cmp(&b.0)));
+        // Resolve only close contests for the two faster pose rates. Never
+        // cross a distance ceiling, the existing posed set, or a state cutoff.
+        // The unmodified distances still govern all rates and range checks.
+        for (start, end, limit, rate) in [
+            (0, POSE_HALF, POSE_NEAR, EACH),
+            (POSE_FULL, POSE_THIRD, POSE_MIDDLE, POSE_OTHER),
+        ] {
+            let end = players.len().min(end).min(STATE_FULL[0]);
+            if margin <= 0. || start >= end { continue; }
+            let group = &mut players[start..end];
+            let count = group.partition_point(|&(_, d)| d <= limit);
+            // The first pass may permute the first ten, all within 40 m
+            // when moved, so the second (60 m) partition remains valid.
+            let score = |&(id, d): &(u32, f32)| {
+                let kept = old.get(&Thing::Player(id)).and_then(|s| s.pose).is_some_and(|gap| gap <= rate);
+                if kept { d - margin } else { d }
+            };
+            group[..count].sort_by(|a, b| score(a).total_cmp(&score(b))
+                .then(a.1.total_cmp(&b.1)).then(a.0.cmp(&b.0)));
+        }
         let few = objects.iter().filter(|o| o.3).count() <= STATE_FEW;
         // One whose poses come keeps them until it is a few places past the
         // end: two about as far off would take turns, and flicker.
@@ -201,6 +225,80 @@ impl Feed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // One observer and 127 peers. The inner 119 are densely spaced, with four
+    // probes each around the slow-state and relevance boundaries. Distances
+    // are exact in f32. Compare memberships, not gaps between packet sends.
+    fn crowd(baseline: bool) -> ([[u32; 2]; 7], usize) {
+        use crate::server::RELEVANT;
+        let start = Instant::now();
+        let mut seed = 446_u32;
+        let mut previous = [[false; 7]; 128];
+        let mut edges = [[0u32; 2]; 7];
+        let mut feed = Feed::default();
+        let mut budget = 0;
+        for step in 0..200 {
+            let now = start + RANK_EVERY * step;
+            let mut near = Vec::new();
+            for id in 1..128 {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let centre = match id {
+                    1..=119 => 8. + id as f32 / 8.,
+                    120..=123 => STATE_MIDDLE,
+                    _ => RELEVANT,
+                };
+                let d = centre + ((seed >> 27) as f32 - 16.) / 32.;
+                if d <= RELEVANT { near.push((id, d)); }
+            }
+            if baseline {
+                feed.rank_with_margin(now, near, Vec::new(), 0.);
+            } else {
+                feed.rank(now, near, Vec::new());
+            }
+            for id in 1..128 {
+                let slot = feed.slots.get(&Thing::Player(id));
+                let rate = slot.and_then(|s| s.pose);
+                let full = rate == Some(EACH);
+                let half = rate == Some(POSE_OTHER);
+                let third = rate == Some(POSE_EVERY_THIRD);
+                let slow = slot.is_some_and(|s| s.state == STATE_EVERY_THIRD);
+                let bands = [full, half, third, slow, slot.is_some(), full || half, rate.is_some()];
+                budget += 6 * full as usize + 3 * half as usize + 2 * third as usize;
+                let before = std::mem::replace(&mut previous[id as usize], bands);
+                if step == 0 { continue; }
+                for (index, (was, is)) in before.into_iter().zip(bands).enumerate() {
+                    if was != is { edges[index][was as usize] += 1; }
+                }
+            }
+        }
+        (edges, budget)
+    }
+
+    #[test]
+    fn net_sim_crowd_boundaries() {
+        let before = crowd(true);
+        let after = crowd(false);
+        println!("full half third slow relevant first_two any; sixths: {before:?} -> {after:?}");
+        assert_eq!(before.0, [[263,263],[516,516],[319,318],[404,405],[205,207],[265,265],[54,53]]);
+        assert_eq!(after.0, [[96,96],[200,200],[158,157],[404,405],[205,207],[104,104],[54,53]]);
+        // Each rank: six units per full stream, three per half, two per third.
+        assert_eq!((before.1, after.1), (13230, 13230));
+    }
+
+    #[test]
+    fn close_contests_never_buy_distance_or_new_slots() {
+        for (cut, limit, rate) in [(POSE_FULL, POSE_NEAR, EACH), (POSE_HALF, POSE_MIDDLE, POSE_OTHER)] {
+            let mut f = Feed::default();
+            let mut now = Instant::now();
+            for (a, b, winner) in [(-0.2, -0.1, 100), (-0.1, -0.2, 100), (0.1, -0.1, 101), (-1., -0.1, 100)] {
+                let row = (1..cut as u32).map(|i| (i, 1.)).chain([(100, limit + a), (101, limit + b)]);
+                f.rank(now, row.collect(), vec![]);
+                assert_eq!(f.slots[&Thing::Player(winner)].pose, Some(rate));
+                assert_ne!(f.slots[&Thing::Player(201 - winner)].pose, Some(rate));
+                now += RANK_EVERY;
+            }
+        }
+    }
 
     /// How many of each player's poses and states come in ten seconds,
     /// players standing `apart` m from one another in a row.

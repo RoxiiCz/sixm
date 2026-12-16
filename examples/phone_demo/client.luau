@@ -243,10 +243,76 @@ net.on("phone_demo:pong", function(msg)
         end
     end
 end)
-
 -- Setup -------------------------------------------------------------------------
+-- A client call gets 100 ms. Decoding a picture takes a good part of that, so the
+-- setup is a list of small steps and each tick runs only the next one: the tile
+-- first, then the icon, then one picture a tick. Do the same in your own resource
+-- whenever it loads more than one picture.
 
-local function setup()
+local todo: { () -> () } = {}
+local keys: { [string]: string } = {}
+
+local function finishGallery()
+    local albums = {}
+    for _, a in ipairs(ALBUMS) do
+        local photos = {}
+        for _, name in ipairs(a.photos) do
+            if keys[name] then
+                table.insert(photos, keys[name])
+            end
+        end
+        table.insert(albums, { title = a.title, cover = a.cover and keys[a.cover], photos = photos })
+    end
+    local aok, aerr = pcall(phone.screen_gallery, "photos", albums)
+    if not aok then
+        print("phone_demo: gallery not set: " .. tostring(aerr))
+    end
+    local tok, terr = pcall(phone.screen_texts, "photos", GALLERY_TEXTS)
+    if not tok then
+        print("phone_demo: gallery texts not set: " .. tostring(terr))
+    end
+    print("phone_demo: tiles Demo and Demo Photos are on the phone's home screen")
+end
+
+local function addPhotos()
+    local gok, gid = pcall(phone.app_add, "photos", "Demo Photos", nil, GALLERY)
+    if not gok then
+        print("phone_demo: no photos tile: " .. tostring(gid))
+        return
+    end
+    photosId = gid
+    -- Not captured: the game opens albums and photos as it always does.
+    -- Our albums and photos in place of the Gallery's own, one picture a tick.
+    for _, name in ipairs(PICTURES) do
+        table.insert(todo, function()
+            local b64 = files.read("pictures/" .. name .. ".b64")
+            local pok, key = false, "not in the bundle"
+            if b64 then
+                pok, key = pcall(phone.picture, name, b64)
+            end
+            if pok then
+                keys[name] = key
+            else
+                print("phone_demo: picture " .. name .. " not loaded: " .. tostring(key))
+            end
+        end)
+    end
+    table.insert(todo, finishGallery)
+end
+
+local function addIcon()
+    local data = files.read("icon.b64")
+    if data then
+        local pok, key = pcall(phone.picture, "icon", data)
+        if pok then
+            pcall(phone.app_icon, "demo", key)
+        else
+            print("phone_demo: own icon not loaded: " .. tostring(key))
+        end
+    end
+end
+
+local function addDemo()
     if not phone.available() then
         print("phone_demo: this SixM build does not follow the game phone")
         return
@@ -259,65 +325,17 @@ local function setup()
     demoId = id
     phone.capture(id)
     pcall(phone.screen_rows, "demo", 1)
-    local data = files.read("icon.b64")
-    if data then
-        local pok, key = pcall(phone.picture, "icon", data)
-        if pok then
-            pcall(phone.app_icon, "demo", key)
-        else
-            print("phone_demo: own icon not loaded: " .. tostring(key))
-        end
-    end
     showMain()
     showPage()
-
-    local gok, gid = pcall(phone.app_add, "photos", "Demo Photos", nil, GALLERY)
-    if gok then
-        photosId = gid
-        -- Not captured: the game opens albums and photos as it always does.
-        -- Our albums and photos in place of the Gallery's own.
-        local keys = {}
-        for _, name in ipairs(PICTURES) do
-            local b64 = files.read("pictures/" .. name .. ".b64")
-            local pok, key = false, "not in the bundle"
-            if b64 then
-                pok, key = pcall(phone.picture, name, b64)
-            end
-            if pok then
-                keys[name] = key
-            else
-                print("phone_demo: picture " .. name .. " not loaded: " .. tostring(key))
-            end
-        end
-        local albums = {}
-        for _, a in ipairs(ALBUMS) do
-            local photos = {}
-            for _, name in ipairs(a.photos) do
-                if keys[name] then
-                    table.insert(photos, keys[name])
-                end
-            end
-            table.insert(albums, { title = a.title, cover = a.cover and keys[a.cover], photos = photos })
-        end
-        local aok, aerr = pcall(phone.screen_gallery, "photos", albums)
-        if not aok then
-            print("phone_demo: gallery not set: " .. tostring(aerr))
-        end
-        local tok, terr = pcall(phone.screen_texts, "photos", GALLERY_TEXTS)
-        if not tok then
-            print("phone_demo: gallery texts not set: " .. tostring(terr))
-        end
-    else
-        print("phone_demo: no photos tile: " .. tostring(gid))
-    end
-    print("phone_demo: tiles Demo and Demo Photos are on the phone's home screen")
+    table.insert(todo, addIcon)
+    table.insert(todo, addPhotos)
 end
 
-local started = false
+todo = { addDemo }
 on("tick", function()
-    if not started then
-        started = true
-        setup()
+    local step = table.remove(todo, 1)
+    if step then
+        step()
         return
     end
     if demoId then

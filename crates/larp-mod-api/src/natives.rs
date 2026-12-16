@@ -4221,23 +4221,22 @@ pub mod vehicle {
     pub const _REMOVE_MOD_ITEM_FROM_VEHICLE: u64 = 0xbaf45734dd937c4e;
     /// `bool IS_VEHICLE_SIREN_ON(Vehicle vehicle)`
     ///
-    /// title+0x4A8A7E0 -> worker +0x4AA6E70 (IDA on 1.0.2.1). True while the vehicle's siren is on.
-    ///
-    /// **Not live-tested**: named and laid out from IDA only.
+    /// title+0x4A8A7E0 -> worker +0x4AA6E70 (IDA on 1.0.2.1). True while the vehicle's emergency lights are
+    /// on. Tested in the game: it follows the lights, not the sound (it read 0 while only the sound ran).
     pub const IS_VEHICLE_SIREN_ON: u64 = 0x2bd8340a7e0612f6;
     /// `void SET_VEHICLE_SIREN(Vehicle vehicle, bool toggle)`
     ///
-    /// title+0x4A94660 -> worker +0x4A9C510 (IDA on 1.0.2.1). Turns the vehicle's siren on or off.
-    ///
-    /// **Not live-tested**: named and laid out from IDA only.
+    /// title+0x4A94660 -> worker +0x4A9C510 (IDA on 1.0.2.1). Turns the vehicle's siren on or off. Tested
+    /// in the game on the driver's own car: with true and no siren state set it changed nothing seen or
+    /// heard, and with a state set it added nothing to it.
     pub const SET_VEHICLE_SIREN: u64 = 0xbf8db1700ae93dc1;
     /// `void _SET_EMERGENCY_VEHICLE_SIREN_STATE(Vehicle vehicle, int state, int p2, int p3)`
     ///
-    /// title+0x4A8F360 -> worker +0x4AA26A0 (IDA on 1.0.2.1). Sets the emergency light and siren pattern,
-    /// state 0 (off) to 5. GotTwoApples calls the worker with (state, 0, 0); a lightbar fitted after the
-    /// state was set can reset it.
-    ///
-    /// **Not live-tested**: named and laid out from IDA only.
+    /// title+0x4A8F360 -> worker +0x4AA26A0 (IDA on 1.0.2.1). Sets the emergency light pattern, state 0
+    /// (off) to 5. GotTwoApples calls the worker with (state, 0, 0); a lightbar fitted after the state was
+    /// set can reset it. Tested in the game: states 1 to 5 each switch the emergency lights on, also with
+    /// nobody in the car, and make no sound; the siren sound comes only from the game's own siren button.
+    /// State 0 turns the lights off and leaves a sound the button started.
     pub const _SET_EMERGENCY_VEHICLE_SIREN_STATE: u64 = 0x23e82748bcee97b8;
 }
 

@@ -117,6 +117,8 @@ pub struct Extras<'a> {
     /// A folder of the updater's own. An unfinished download waits there for
     /// the next try, a finished one for the next start of the game.
     pub keep: Option<&'a Path>,
+    /// Receipts survive changes of the server-pinned client download.
+    pub host_receipts: Option<&'a Path>,
     pub progress: Option<&'a Progress>,
 }
 
@@ -304,12 +306,18 @@ pub fn forget(dir: &Path) {
 /// that are no longer news. Nothing from this folder is trusted unchecked: it
 /// is as writable as any other.
 pub fn kept(dir: &Path, key: &str, running: u32) -> Option<(u32, Vec<u8>)> {
+    kept_with_receipt(dir, key, running, None)
+}
+
+fn kept_with_receipt(dir: &Path, key: &str, running: u32, receipts: Option<&Path>) -> Option<(u32, Vec<u8>)> {
     let found = (|| {
         let manifest = read_most(&dir.join(KEPT_MANIFEST), MOST_TEXT)?;
         let signature = String::from_utf8(read_most(&dir.join(KEPT_SIG), MOST_TEXT)?).ok()?;
         let m = newer(&manifest, &signature, key, running).ok()??;
         let dll = read_most(&dir.join(KEPT_DLL), MOST_DLL)?;
-        (sha256_hex(&dll) == m.sha256).then_some((m.build, dll))
+        if sha256_hex(&dll) != m.sha256 { return None; }
+        crate::host_release::remember(receipts, &manifest, &signature);
+        Some((m.build, dll))
     })();
     if found.is_none() {
         forget(dir);
@@ -393,7 +401,7 @@ pub fn check(
 /// anything newer than `running` (a build withdrawn) drops the kept one.
 /// Only when the release cannot be reached is the kept download enough.
 pub fn first_check(from: &str, key: &str, running: u32, extras: Extras) -> Result<Checked, Failure> {
-    let before = extras.keep.and_then(|dir| kept(dir, key, running));
+    let before = extras.keep.and_then(|dir| kept_with_receipt(dir, key, running, extras.host_receipts));
     match check_with(from, key, running, None, extras) {
         Ok(found) => {
             if found.asset.is_none()
@@ -516,6 +524,7 @@ fn check_within(
         && let Some(dll) = read_most(&dir.join(KEPT_DLL), MOST_DLL)
         && sha256_hex(&dll) == m.sha256
     {
+        crate::host_release::remember(extras.host_receipts, &manifest, &sig);
         return Ok(Checked { asset: Some((m.build, dll)), validator });
     }
     let part = keep.map(|dir| part_file(dir, m.build, &m.sha256));
@@ -530,6 +539,7 @@ fn check_within(
         }
         return Err(error("the downloaded sixm.dll is not the one signed"));
     }
+    crate::host_release::remember(extras.host_receipts, &manifest, &sig);
     if let (Some(dir), Some(part)) = (keep, &part) {
         keep_finished(dir, &manifest, &sig, part, &dll);
     }
@@ -598,6 +608,7 @@ fn exact_within(from: &str, key: &str, build: u32, extras: Extras, limits: Limit
         && let Some(dll) = read_most(&dir.join(KEPT_DLL), MOST_DLL)
         && sha256_hex(&dll) == m.sha256
     {
+        crate::host_release::remember(extras.host_receipts, &manifest, &signature);
         return Ok(dll);
     }
     let root = tag_root(from).ok_or_else(|| error("this update source has no releases by tag"))?;
@@ -685,6 +696,7 @@ fn exact_within(from: &str, key: &str, build: u32, extras: Extras, limits: Limit
         }
         return Err(error("the downloaded sixm.dll is not the one signed"));
     }
+    crate::host_release::remember(extras.host_receipts, &manifest, &sig);
     if let (Some(dir), Some(part)) = (keep, &part) {
         keep_finished(dir, &manifest, &sig, part, &dll);
     }
@@ -807,6 +819,32 @@ mod tests {
 
     use super::*;
     use crate::identity::Identity;
+
+    #[test]
+    fn exact_cache_retains_only_a_verified_helper_receipt() {
+        let key = Identity::generate().unwrap();
+        let dir = std::env::temp_dir().join(format!("sixm-exact-receipt-{}", key.public_hex()));
+        std::fs::create_dir(&dir).unwrap();
+        let build = crate::same_build::OLDEST;
+        let dll = b"client";
+        let host = b"helper";
+        let signed = serde_json::to_vec(&serde_json::json!({
+            "build": build, "sha256": sha256_hex(dll), "host_sha256": sha256_hex(host)
+        })).unwrap();
+        let extras = Extras { keep: Some(&dir), host_receipts: Some(&dir), progress: None };
+        std::fs::write(dir.join(KEPT_MANIFEST), &signed).unwrap();
+        std::fs::write(dir.join(KEPT_DLL), dll).unwrap();
+        std::fs::write(dir.join(KEPT_SIG), "invalid").unwrap();
+        assert!(exact("offline", &key.public_hex(), build, extras).is_err());
+        assert!(!crate::host_release::verified(&dir, host, &key.public_hex()));
+        std::fs::write(dir.join(KEPT_SIG), key.sign_hex(&signed)).unwrap();
+        assert!(exact("offline", &key.public_hex(), build + 1, extras).is_err());
+        assert!(!crate::host_release::verified(&dir, host, &key.public_hex()));
+        assert_eq!(exact("offline", &key.public_hex(), build, extras).unwrap(), dll);
+        forget(&dir);
+        assert!(crate::host_release::verified(&dir, host, &key.public_hex()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// A web server for `files` on this machine; gives its address.
     fn serve(files: Vec<(&'static str, Vec<u8>)>) -> String {
@@ -1091,7 +1129,7 @@ mod tests {
     fn a_try_that_brings_nothing_fails_and_the_next_check_goes_on_from_the_kept_part() {
         let key = Identity::generate().unwrap();
         let (dll, dir) = (big(), keep_dir("part"));
-        let extras = Extras { keep: Some(&dir), progress: None };
+        let extras = Extras { keep: Some(&dir), host_receipts: None, progress: None };
         // 70 000 bytes, then a try that brings nothing: the check fails.
         let (at, ranges) = flaky(&key, 5, &dll, vec![Dll::Cut(70_000), Dll::Cut(0), Dll::Whole]);
         let failed = check_with(&at, &key.public_hex(), 4, None, extras).err().unwrap();
@@ -1102,7 +1140,7 @@ mod tests {
         assert_eq!(std::fs::metadata(&part).unwrap().len(), 70_000, "the part outlives the failed check");
         // The next check (as after a restart of the game) asks for the rest only.
         let progress = Progress::new();
-        let got = check_with(&at, &key.public_hex(), 4, None, Extras { keep: Some(&dir), progress: Some(&progress) }).unwrap();
+        let got = check_with(&at, &key.public_hex(), 4, None, Extras { keep: Some(&dir), host_receipts: None, progress: Some(&progress) }).unwrap();
         assert_eq!(got.asset, Some((5, dll.clone())));
         assert_eq!(ranges.lock().unwrap().last().unwrap().as_deref(), Some("bytes=70000-"));
         assert_eq!((progress.got.load(Ordering::Relaxed), progress.total.load(Ordering::Relaxed)), (300_000, 300_000));
@@ -1116,7 +1154,7 @@ mod tests {
     fn a_server_without_ranges_and_a_part_of_other_bytes_start_over() {
         let key = Identity::generate().unwrap();
         let (dll, dir) = (big(), keep_dir("norange"));
-        let extras = Extras { keep: Some(&dir), progress: None };
+        let extras = Extras { keep: Some(&dir), host_receipts: None, progress: None };
         let part = part_file(&dir, 5, &sha256_hex(&dll));
         // A part that is not the file's beginning: the whole fails its hash
         // and is dropped, never gone on from.
@@ -1138,7 +1176,7 @@ mod tests {
         let key = Identity::generate().unwrap();
         let public = key.public_hex();
         let (dll, dir) = (big(), keep_dir("kept"));
-        let extras = Extras { keep: Some(&dir), progress: None };
+        let extras = Extras { keep: Some(&dir), host_receipts: None, progress: None };
         let (at, ranges) = flaky(&key, 5, &dll, vec![Dll::Whole]);
         assert!(check_with(&at, &public, 4, None, extras).unwrap().asset.is_some());
         // The release still names it: no second download of the DLL.
@@ -1166,7 +1204,7 @@ mod tests {
         let key = Identity::generate().unwrap();
         let public = key.public_hex();
         let (dll, dir) = (big(), keep_dir("withdrawn"));
-        let extras = Extras { keep: Some(&dir), progress: None };
+        let extras = Extras { keep: Some(&dir), host_receipts: None, progress: None };
         let (six, _) = flaky(&key, 6, &dll, vec![Dll::Whole]);
         assert!(check_with(&six, &public, 5, None, extras).unwrap().asset.is_some());
         // Build 6 was kept; the release is back at 5, which runs.
@@ -1262,7 +1300,7 @@ mod tests {
         // Kept by the updater already: served from there, and checked again.
         let (from, asked) = releases(&key, "t.2", all());
         let dir = keep_dir("exact");
-        let extras = || Extras { keep: Some(&dir), progress: None };
+        let extras = || Extras { keep: Some(&dir), host_receipts: None, progress: None };
         assert_eq!(exact_within(&from, &key.public_hex(), 199, extras(), FAST).unwrap(), b"b199");
         asked.lock().unwrap().clear();
         assert_eq!(exact_within(&from, &key.public_hex(), 199, extras(), FAST).unwrap(), b"b199");

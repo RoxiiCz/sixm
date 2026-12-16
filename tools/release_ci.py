@@ -116,6 +116,7 @@ def check(tag, build):
     ok('the menus are inside sixm.dll', built('sixm-nui-host.exe') in data['sixm.dll'], 'build sixm with SIXM_NUI_HOST_EXE')
     pin = open(os.path.join(ROOT, 'apps/sixm-launcher/host.sha256'), encoding='ascii').read().strip()
     ok('the host is the pinned one', sha(data['sixm_host.dll']) == pin)
+    ok('the manifest covers this helper', manifest.get('host_sha256') == pin)
 
     def packed(zipname, end):
         z = zipfile.ZipFile(io.BytesIO(data[zipname]))

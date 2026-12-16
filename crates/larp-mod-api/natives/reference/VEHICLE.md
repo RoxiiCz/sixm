@@ -301,7 +301,7 @@
 | 75184D8663916D1F |  | slots `v` -> `q` |  | title+0x4a8a6c0 |
 | 355B131B1FAD3E4E | IS_VEHICLE_SEAT_FREE | bool IS_VEHICLE_SEAT_FREE(Vehicle p0, int p1) | db | title+0x4a8a720 |
 | C32047AEEAF9E21B |  | slots `v` -> `q` |  | title+0x4a8a780 |
-| 2BD8340A7E0612F6 | IS_VEHICLE_SIREN_ON | bool IS_VEHICLE_SIREN_ON(Vehicle vehicle) | untested | title+0x4A8A7E0 -> worker +0x4AA6E70 (IDA on 1.0.2.1). True while the vehicle's siren is on. |
+| 2BD8340A7E0612F6 | IS_VEHICLE_SIREN_ON | bool IS_VEHICLE_SIREN_ON(Vehicle vehicle) | ours | title+0x4A8A7E0 -> worker +0x4AA6E70 (IDA on 1.0.2.1). True while the vehicle's emergency lights are on. Tested in the game: it follows the lights, not the sound (it read 0 while only the sound ran). |
 | 72A056E47F0055EC |  | slots `v` -> `q` |  | title+0x4a8a840 |
 | 14E9193CDDCCA2CF |  | slots `v` -> `q` |  | title+0x4a8a8a0 |
 | A6F8F9EADD35F464 |  | slots `v` -> `q` |  | title+0x4a8a900 |
@@ -371,7 +371,7 @@
 | 545A532061BB3115 |  | slots `v f` -> `-` |  | title+0x4a8f240 |
 | E692876F0EBD24C2 |  | slots `v f` -> `-` |  | title+0x4a8f2a0 |
 | 2476D3254738006C |  | slots `v x2` -> `-` |  | title+0x4a8f300 |
-| 23E82748BCEE97B8 | _SET_EMERGENCY_VEHICLE_SIREN_STATE | void _SET_EMERGENCY_VEHICLE_SIREN_STATE(Vehicle vehicle, int state, int p2, int p3) | untested | title+0x4A8F360 -> worker +0x4AA26A0 (IDA on 1.0.2.1). Sets the emergency light and siren pattern, state 0 (off) to 5. GotTwoApples calls the worker with (state, 0, 0); a lightbar fitted after the state was set can reset it. |
+| 23E82748BCEE97B8 | _SET_EMERGENCY_VEHICLE_SIREN_STATE | void _SET_EMERGENCY_VEHICLE_SIREN_STATE(Vehicle vehicle, int state, int p2, int p3) | ours | title+0x4A8F360 -> worker +0x4AA26A0 (IDA on 1.0.2.1). Sets the emergency light pattern, state 0 (off) to 5. GotTwoApples calls the worker with (state, 0, 0); a lightbar fitted after the state was set can reset it. Tested in the game: states 1 to 5 each switch the emergency lights on, also with nobody in the car, and make no sound; the siren sound comes only from the game's own siren button. State 0 turns the lights off and leaves a sound the button started. |
 | FA465116B7A4FA10 |  | slots `v i` -> `-` |  | title+0x4a8f3c0 |
 | 20D901CF8C0E1B09 | SET_ENABLE_VEHICLE_SLIPSTREAMING | void SET_ENABLE_VEHICLE_SLIPSTREAMING(bool p0) | db | title+0x4a8f420 |
 | E1E235938071D4EC | SET_FORCE_VEHICLE_ENGINE_DAMAGE_BY_BULLET | void SET_FORCE_VEHICLE_ENGINE_DAMAGE_BY_BULLET(Vehicle p0, bool p1) | db | title+0x4a8f7f0 |
@@ -566,7 +566,7 @@
 | 656F4E4D7BF52DB0 |  | slots `v i i i` -> `-` |  | title+0x4a944e0 |
 | FA91C563F03ADBB8 |  | slots `v i` -> `-` |  | title+0x4a94550 |
 | 99A4C19248641873 | SET_VEHICLE_SHOOT_AT_TARGET | void SET_VEHICLE_SHOOT_AT_TARGET(Vehicle p0, Entity p1, Entity p2, int p3, int p4) | db | title+0x4a945b0 |
-| BF8DB1700AE93DC1 | SET_VEHICLE_SIREN | void SET_VEHICLE_SIREN(Vehicle vehicle, bool toggle) | untested | title+0x4A94660 -> worker +0x4A9C510 (IDA on 1.0.2.1). Turns the vehicle's siren on or off. |
+| BF8DB1700AE93DC1 | SET_VEHICLE_SIREN | void SET_VEHICLE_SIREN(Vehicle vehicle, bool toggle) | ours | title+0x4A94660 -> worker +0x4A9C510 (IDA on 1.0.2.1). Turns the vehicle's siren on or off. Tested in the game on the driver's own car: with true and no siren state set it changed nothing seen or heard, and with a state set it added nothing to it. |
 | 93B1AD06A957D264 |  | slots `v i` -> `-` |  | title+0x4a946c0 |
 | 8604DA1A956F997C |  | slots `v i` -> `-` |  | title+0x4a94720 |
 | 1B9107B9A2DDFF65 |  | slots `v i` -> `-` |  | title+0x4a94780 |

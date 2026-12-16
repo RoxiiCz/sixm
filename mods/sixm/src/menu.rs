@@ -699,6 +699,10 @@ fn browser_calls(m: &Mod, servers: &[Listed]) {
     }
 }
 impl State {
+    fn retire_for_fallback(&mut self, use_page: bool) -> bool {
+        !use_page && std::mem::take(&mut self.directory_ready)
+    }
+
     fn retry_directory(&mut self, now: Instant) -> bool {
         if self.directory_ready
             || self.directory_retry.is_some()
@@ -906,7 +910,12 @@ pub fn tick(m: &Mod) {
         return egui_tick(m, &servers, reading, error);
     }
     with(|s| s.egui = false);
-    if !with(|s| s.classic) && !m.data_dir().join("no-nui-browser.txt").exists() {
+    // A live browser may still own focus if the fallback marker appeared mid-session.
+    let use_page = !with(|s| s.classic) && !m.data_dir().join("no-nui-browser.txt").exists();
+    if with(|s| s.retire_for_fallback(use_page)) {
+        crate::directory::hide();
+    }
+    if use_page {
         if with(|s| {
             s.directory_retry
                 .is_some_and(|at| at.elapsed() < Duration::from_millis(350))
@@ -2026,6 +2035,18 @@ mod directory_tests {
 #[cfg(test)]
 mod directory_startup_tests {
     use super::*;
+    #[test]
+    fn a_live_directory_gives_up_text_input_once_on_fallback() {
+        let mut s = State::default();
+        assert!(!s.retire_for_fallback(false));
+        s.directory_ready = true;
+        assert!(!s.retire_for_fallback(true));
+        assert!(s.directory_ready);
+        assert!(s.retire_for_fallback(false));
+        assert!(!s.directory_ready);
+        assert!(!s.retire_for_fallback(false));
+    }
+
     #[test]
     fn retries_one_early_failure_only() {
         let now = Instant::now();

@@ -20,6 +20,8 @@ use larp_net::{PlayerState, flags};
 use crate::world;
 
 pub(crate) mod tools;
+#[cfg(test)]
+mod condition_tests;
 
 pub(crate) fn alive(m: &Mod, car: Guid) -> bool {
     world::exists(m, car) && m.call(n::IS_ENTITY_DEAD, &Args::new().guid(car)).is_some_and(|r| !r.bool())

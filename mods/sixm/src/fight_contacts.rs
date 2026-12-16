@@ -426,3 +426,177 @@ mod tests {
         assert_eq!(out,[uncertain]); // 189 fallback without a shot hint
     }
 }
+
+
+#[derive(Default, Debug)]
+pub(super) struct Reactions {
+    pub(super) loss: crate::combat::fall::Observation,
+    pub(super) shove: Shove,
+}
+
+// Never promote the zero-loss melee fall proposal in Contacts. Only this
+// separately attributed, fresh native shove can enter the Push lane.
+#[derive(Debug,Default)]
+pub(super) struct Shove {
+    prior: Option<(Guid, Guid, Instant, bool, bool, Vector3, bool)>,
+    pending: Option<(Instant, Impact)>,
+    last: Option<Instant>,
+    visual: Option<Instant>,
+    token: Option<u32>,
+    released: Option<Instant>,
+}
+
+impl Shove {
+    pub(super) fn observe(&mut self, m:&Mod, now:Instant, me:Guid, ped:Guid, id:u32,
+        action:Option<u64>, aim:Option<(Guid,Guid)>) -> bool {
+        use larp_mod_api::{Args, natives as n};
+        let old = self.prior.take();
+        let read = || {
+            // The native's integer argument is not documented. Validate the
+            // chosen sample window live; never infer a shove from a fall.
+            let shoved = m.call(n::_HAS_PED_BEEN_SHOVED_RECENTLY,&Args::new().guid(ped).int(150))?.bool();
+            let ours = m.call(n::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY,
+                &Args::new().guid(ped).guid(me).bool(true).bool(true))?.bool();
+            Some((shoved,ours,world::velocity_read(m,ped)?,world::is_ragdoll(m,ped)))
+        };
+        let Some((shoved,ours,v,down)) = read() else { self.pending=None; return false };
+        self.prior = Some((me,ped,now,shoved,ours,v,down));
+        let Some((_,_,_,was,marked,before,was_down)) = old.filter(|&(a,b,t,..)|
+            a == me && b == ped && now.saturating_duration_since(t)<=Duration::from_millis(150))
+            else { self.pending=None; return false };
+        if let Some((at,i)) = self.pending
+            && Self::consume_source(now.saturating_duration_since(at), ours, i.target==EntityRef::Player(id))
+        {
+            // The positive-loss path owns damage until the contact closes.
+            // Consume only our own marker, never manufacture a low sample:
+            // a failed clear leaves the next edge disarmed.
+            world::clear_damage(m,ped);
+        }
+        if let Some((_,ref mut i)) = self.pending && down && !was_down
+            && shoved && ours && aim == Some((me,ped)) && action.is_some() {
+            i.ragdoll = true;
+            if let Some(d) = crate::combat::fall::push([v.x-before.x,v.y-before.y,v.z-before.z]) { i.impulse=d; }
+        }
+        if !Self::proof(!was && shoved,!marked && ours,action,aim==Some((me,ped)))
+            || was_down || !crate::combat::attacking(me)
+            || game::in_any_vehicle(m,me)!=Some(false) || !crate::story::free(m) { return false; }
+        let Some(at) = game::coords(m,ped) else { return false };
+        let Some(delta) = crate::combat::fall::push([v.x-before.x,v.y-before.y,v.z-before.z]) else { return false };
+        let mut i=Impact::hit(id,ImpactKind::Push,0,world::UNARMED,[at.x,at.y,at.z]);
+        static CONTACT: std::sync::atomic::AtomicU32=std::sync::atomic::AtomicU32::new(1);
+        i.shove_id=Some(CONTACT.fetch_add(1,std::sync::atomic::Ordering::Relaxed));
+        i.impulse=delta;
+        i.ragdoll=down;
+        self.queue(now,i)
+    }
+
+    fn consume_source(age:Duration, ours:bool, same:bool)->bool {
+        ours && same && (BLOW..=WINDOW).contains(&age)
+    }
+    fn proof(fresh:bool, attributed:bool, action:Option<u64>, targeted:bool)->bool {
+        fresh && attributed && action.is_some() && targeted
+    }
+    fn queue(&mut self, now:Instant, i:Impact)->bool {
+        if !i.valid_shove() || self.last.is_some_and(|t| now.saturating_duration_since(t)<WINDOW) { return false; }
+        self.last=Some(now);
+        self.pending=Some((now,i));
+        self.visual=None;
+        self.token=i.shove_id;
+        self.released=None;
+        true
+    }
+    // Use the exact observation timestamp for both the native marker
+    // cleanup and the close, even on a slow frame.
+    pub(super) fn finish(&mut self, peer:u32, sample:Option<Impact>, hits:&mut Vec<Impact>) -> bool {
+        let Some((_,_,now,..)) = self.prior else { return false };
+        self.drain(now,peer,sample,hits);
+        self.pending.is_some_and(|(start,_)| start==now)
+    }
+    fn drain(&mut self, now:Instant, peer:u32, sample:Option<Impact>, hits:&mut Vec<Impact>) {
+        if sample.is_some_and(|i| i.damage>0) { self.pending=None; return; }
+        if let Some((at,i)) = self.pending && now.saturating_duration_since(at)>=BLOW {
+            self.pending=None;
+            if now.saturating_duration_since(at)<=WINDOW && i.target==EntityRef::Player(peer) {
+                hits.push(i);
+            }
+        }
+    }
+    pub(super) fn bind(&mut self, hit:Option<Instant>) {
+        // Either native may rise first, but an unrelated later hit cannot renew ownership.
+        if self.visual.is_none() && let (Some(at), Some(hit))=(self.last,hit)
+            && hit.saturating_duration_since(at)<=BLOW && at.saturating_duration_since(hit)<=BLOW {
+            self.visual=Some(hit);
+        }
+    }
+    pub(super) fn receipt(&mut self, token:u32, first:u32, shown:u32, now:Instant) {
+        if self.token==Some(token) && self.pending.is_none()
+            && shown.wrapping_sub(first)<(1<<31)
+            && let Some(hit)=self.visual && now<hit+WINDOW {
+            self.released.get_or_insert(now.max(hit+REACT_LOCAL));
+        }
+    }
+    fn end(&self,hit:Instant)->Instant { self.released.unwrap_or(hit+WINDOW) }
+    pub(super) fn holding(&self,hit:Instant,now:Instant)->bool {
+        self.visual==Some(hit) && now<self.end(hit)
+    }
+    pub(super) fn age(&self,hit:Instant,now:Instant)->Duration {
+        if self.visual==Some(hit) { REACT_LOCAL+now.saturating_duration_since(self.end(hit)) }
+        else { now.saturating_duration_since(hit) }
+    }
+}
+
+#[test]
+fn only_a_proven_shove_drains_once_without_damage() {
+    let now=Instant::now();
+    let mut s=Shove::default();
+    assert!(!Shove::proof(false,true,Some(1),true));
+    assert!(!Shove::proof(true,false,Some(1),true));
+    assert!(!Shove::proof(true,true,None,true));
+    assert!(!Shove::proof(true,true,Some(1),false));
+    assert!(Shove::proof(true,true,Some(1),true));
+    let i=Impact::hit(5,ImpactKind::Push,0,0,[0.;3]);
+    let mut hits=vec![];
+    assert!(s.queue(now,i));
+    assert!(!s.queue(now,i));
+    s.bind(Some(now));
+    s.drain(now,5,None,&mut hits);
+    assert!(hits.is_empty());
+    s.drain(now+BLOW,5,None,&mut hits);
+    s.drain(now+WINDOW,5,None,&mut hits);
+    assert_eq!(hits,vec![i]);
+    assert!(s.holding(now,now+BLOW));
+    assert!(s.holding(now,now+REACT_LOCAL));
+    assert!(!s.holding(now,now+WINDOW));
+    assert_eq!(s.age(now,now+WINDOW),REACT_LOCAL);
+    assert_eq!(s.age(now+BLOW,now+WINDOW),WINDOW-BLOW);
+    assert!(!Shove::consume_source(Duration::ZERO,true,true));
+    assert!(!Shove::consume_source(BLOW,false,true));
+    assert!(!Shove::consume_source(BLOW,true,false));
+    assert!(Shove::consume_source(BLOW,true,true));
+    assert!(!Shove::proof(true,false,Some(2),true)); // still marked
+    assert!(Shove::proof(true,true,Some(2),true)); // observed low then high
+    assert!(s.queue(now+WINDOW,i));
+    s.drain(now+WINDOW,5,Some(Impact::hit(5,ImpactKind::Melee,1,0,[0.;3])),&mut hits);
+    s.drain(now+WINDOW+BLOW,5,None,&mut hits);
+    assert_eq!(hits.len(),1);
+}
+
+#[test]
+fn handback_needs_the_correct_receipt_and_response_pose() {
+    let t=Instant::now();
+    let mut s=Shove::default();
+    let mut i=Impact::hit(2,ImpactKind::Push,0,0,[0.;3]);
+    i.shove_id=Some(42);
+    s.queue(t,i);
+    let hit=t+Duration::from_millis(17);
+    s.bind(None);
+    s.bind(Some(hit));
+    s.drain(t+BLOW,2,None,&mut vec![]);
+    let now=t+Duration::from_millis(240);
+    s.receipt(41,7,7,now);
+    s.receipt(42,7,6,now);
+    assert!(s.holding(hit,now));
+    s.receipt(42,7,7,now);
+    assert!(!s.holding(hit,now));
+    assert_eq!(s.age(hit,now),REACT_LOCAL);
+}

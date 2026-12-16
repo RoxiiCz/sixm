@@ -1,4 +1,4 @@
-use larp_net::update::{FROM, Manifest, fetch, sha256_hex};
+use larp_net::update::{Extras, FROM, Manifest, check_with, sha256_hex};
 #[cfg(windows)]
 mod gui;
 mod portable_host;
@@ -469,8 +469,9 @@ fn update(mods: &Path, game_is_running: impl Fn() -> Result<bool, String>) -> Re
         .filter(|m| old_hash.as_ref() == Some(&m.sha256));
     let have = known.as_ref().map_or(0, |m| m.build);
     say!("Checking the signed SixM release...");
-    let offer = match fetch(FROM, RELEASE_KEY, have) {
-        Ok(r) => r,
+    let extras = Extras { host_receipts: Some(mods), ..Extras::default() };
+    let offer = match check_with(FROM, RELEASE_KEY, have, None, extras).map_err(|e| e.message) {
+        Ok(r) => r.asset,
         Err(e) if have > 0 => {
             say!("Update unavailable ({e}); keeping verified SixM build {have}.");
             return Ok(());

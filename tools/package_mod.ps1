@@ -6,6 +6,8 @@ $expected = (Get-Content -LiteralPath (Join-Path $root 'apps/sixm-launcher/host.
 if ((Get-FileHash -LiteralPath $HostDll -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Host SHA256 mismatch.' }
 $header = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $ClientDll).Path)
 if ($header.Length -lt 2 -or $header[0] -ne 77 -or $header[1] -ne 90) { throw 'Client must be a Windows DLL.' }
+& python (Join-Path $root 'tools/verify_client_host.py') $ClientDll $HostDll (Join-Path $root 'apps/sixm-launcher/host.sha256')
+if ($LASTEXITCODE) { throw 'Client helper verification failed.' }
 $dist = Join-Path $root 'dist'
 $null = New-Item -ItemType Directory -Force -Path $dist
 $zip = Join-Path $dist 'sixm-mod-p11.zip'

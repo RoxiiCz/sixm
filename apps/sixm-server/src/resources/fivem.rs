@@ -100,6 +100,14 @@ impl Expand<'_> {
 
 /// The resource in `dir` as sixm's manifest, and what FiveM adds to it.
 pub fn load(dir: &Path, name: &str) -> Result<(Manifest, Fx), String> {
+    load_mode(dir, name, false)
+}
+
+pub(super) fn load_for_check(dir: &Path, name: &str) -> Result<(Manifest, Fx), String> {
+    load_mode(dir, name, true)
+}
+
+fn load_mode(dir: &Path, name: &str, checking: bool) -> Result<(Manifest, Fx), String> {
     let said = fivem::Manifest::read(&read(dir, name)?).map_err(|e| format!("{name}: {e}"))?;
     let mut files = Vec::new();
     walk(dir, "", 0, &mut files)?;
@@ -125,10 +133,43 @@ pub fn load(dir: &Path, name: &str) -> Result<(Manifest, Fx), String> {
     // The server's own scripts stay on the server whatever a pattern says.
     named.retain(|f| !client.contains(f) && !server.contains(f) && f != FILE && f != OLD_FILE && Some(f) != page.as_ref());
     let (mut assets, mut texts, mut unused) = (Vec::new(), Vec::new(), BTreeSet::new());
+    let mut remaining = larp_net::proto::MAX_BUNDLE as u64;
     for f in named {
         if page.is_some() && nui::valid_path(&f) {
             assets.push(f);
-        } else if std::fs::read_to_string(dir.join(&f)).is_ok() {
+            continue;
+        }
+        let text = if checking {
+            use std::io::Read as _;
+            let checked = super::checked_asset(dir, &f);
+            match checked.and_then(|file| std::fs::File::open(file).map_err(|e| e.to_string())) {
+                Ok(file) => {
+                    let mut bytes = Vec::new();
+                    match file.take(remaining + 1).read_to_end(&mut bytes) {
+                        Ok(_) if bytes.len() as u64 <= remaining => {
+                            remaining -= bytes.len() as u64;
+                            std::str::from_utf8(&bytes).is_ok()
+                        }
+                        Ok(_) => {
+                            x.notes.push(format!("{f}: declared text asset exceeds the preflight read budget"));
+                            remaining = 0;
+                            continue;
+                        }
+                        Err(e) => {
+                            x.notes.push(format!("{f}: {e}"));
+                            continue;
+                        }
+                    }
+                }
+                Err(e) => {
+                    x.notes.push(format!("{f}: {e}"));
+                    continue;
+                }
+            }
+        } else {
+            std::fs::read_to_string(dir.join(&f)).is_ok()
+        };
+        if text {
             texts.push(f);
         } else {
             unused.insert(f.rsplit_once('.').map_or(f.clone(), |(_, e)| format!(".{e}")));

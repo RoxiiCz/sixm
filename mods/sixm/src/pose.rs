@@ -879,6 +879,7 @@ pub fn tick(m: &Mod, me: Guid, client: &Client, view: &View) {
         let here = larp_mod_api::game::coords(m, me);
         let watched = here.is_some_and(|h| view.states.iter().any(|(id, (st, at))| Some(*id) != view.id
             && at.elapsed().as_secs() < 3 && (st.pos[0] - h.x).hypot(st.pos[1] - h.y) < AUDIENCE_M));
+        let sampled=Instant::now();
         if watched && s.last.is_none_or(|at| at.elapsed().as_millis() >= EVERY_MS)
             && let Some(model) = crate::world::model_of(m, me)
             && let Some((print, locals, _, reach)) = crate::low_fps::span("pose_sample", || sample(me))
@@ -898,6 +899,7 @@ pub fn tick(m: &Mod, me: Guid, client: &Client, view: &View) {
             s.last = Some(Instant::now());
             s.seq = crate::net::rising_seq(s.seq);
             client.send_pose(s.seq, packet);
+            crate::combat::fall::pose_sent(client,me,s.seq,sampled);
         }
     }
     send_npcs(m, client, view, &mut learning);
@@ -961,6 +963,14 @@ pub fn tick(m: &Mod, me: Guid, client: &Client, view: &View) {
             }
         }};
         if !npc && target.bones.known() && playback::usable(id,*at) { usable.push((id,ped,*at)); }
+        // target.seq can refer to the newest packet, ahead of the playback
+        // cursor. Match the actual selected source time back to its sequence.
+        if !npc && reacting && target.weight>0. && target.bones.known()
+            && let Some(&(contact,first))=view.shove_poses.get(&id)
+            && let Some((shown,_,_))=view.pose_windows.get(&(false,id))
+                .and_then(|q| q.iter().find(|p|p.2==target.at)) {
+            puppets::shove_pose(id,ped,contact,first,*shown);
+        }
         target.weight = target.weight.min(handback);
         new.insert(skeleton, target);
     }

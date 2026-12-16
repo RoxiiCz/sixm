@@ -82,6 +82,7 @@ struct Handles {
     guids: HashMap<u32, Guid>,
     models: HashMap<u64, u64>,
     sizes: HashMap<u64, [f32; 6]>,
+    fuel: HashMap<(u64, u64), f32>,
 }
 
 struct Game {
@@ -90,6 +91,7 @@ struct Game {
     /// What the game answered, by function and arguments. FiveM's scripts ask
     /// the same thing over and over: a radar, thousands of times a sweep.
     said: RefCell<HashMap<(u64, [u64; 6]), Said>>,
+    blips: RefCell<BlipHandles>,
 }
 
 #[derive(Clone, Copy)]
@@ -197,6 +199,7 @@ impl Game {
             for (i, g) in gone {
                 h.guids.remove(&i);
                 h.ids.remove(&(g.low, g.high));
+                h.fuel.remove(&(g.low, g.high));
             }
             if h.guids.len() >= MANY {
                 return 0;
@@ -324,13 +327,118 @@ struct Ray {
     entity: u32,
 }
 
+static SCRIPT_BLIPS: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Default)]
+struct BlipHandles {
+    last: u32,
+    native: HashMap<u32, i32>,
+}
+
+impl BlipHandles {
+    fn insert(&mut self, handle: i32) -> u32 {
+        loop {
+            self.last = self.last.wrapping_add(1).max(1);
+            if let std::collections::hash_map::Entry::Vacant(entry) = self.native.entry(self.last) {
+                entry.insert(handle);
+                return self.last;
+            }
+        }
+    }
+}
+
+fn blip_position(x: f32, y: f32, z: f32) -> bool {
+    [x, y, z].into_iter().all(|v| v.is_finite() && v.abs() < 100_000.0)
+}
+
+impl Game {
+    fn add_blip(&self, x: f32, y: f32, z: f32) -> u32 {
+        if !blip_position(x, y, z) || self.blips.borrow().native.len() >= 32
+            || ![n::BLIP_ADD_FOR_COORDS, n::DOES_BLIP_EXIST, n::REMOVE_BLIP].into_iter()
+                .all(|hash| self.m.native_exists(hash))
+            || SCRIPT_BLIPS.fetch_update(Relaxed, Relaxed, |n| (n < 128).then_some(n + 1)).is_err()
+        {
+            return 0;
+        }
+        // Same coordinate/style ABI as the existing on-map player marker.
+        let result = self.m.call(n::BLIP_ADD_FOR_COORDS,
+            &Args::new().int(0x1936_5607).vector(Vector3::new(x, y, z)));
+        if let Some(h) = result.map(|r| r.int()).filter(|h| *h != 0) {
+            self.blips.borrow_mut().insert(h)
+        } else {
+            SCRIPT_BLIPS.fetch_sub(1, Relaxed);
+            0
+        }
+    }
+
+    fn raw_blip(&self, id: u32) -> Option<i32> {
+        self.blips.borrow().native.get(&id).copied().filter(|h| self.blip_exists(*h))
+    }
+
+    fn blip_exists(&self, handle: i32) -> bool {
+        self.m.call(n::DOES_BLIP_EXIST, &Args::new().int(handle)).is_some_and(|r| r.bool())
+    }
+
+    fn free_blip(&self, mut h: i32) {
+        if self.blip_exists(h) {
+            let _ = self.m.call(n::REMOVE_BLIP, &Args::new().ptr(&mut h));
+        }
+        SCRIPT_BLIPS.fetch_sub(1, Relaxed);
+    }
+
+    fn remove_blip(&self, id: u32) {
+        let h = self.blips.borrow_mut().native.remove(&id);
+        if let Some(h) = h {
+            self.free_blip(h);
+        }
+    }
+}
+
+impl Drop for Game {
+    fn drop(&mut self) {
+        // The Lua resource owns the functions' final Game references.
+        // Don't carry a RefCell guard across engine calls.
+        for (_, h) in std::mem::take(&mut self.blips.get_mut().native) {
+            self.free_blip(h);
+        }
+    }
+}
+
+#[test]
+fn script_blips_use_resource_handles_and_validate_coordinates() {
+    let mut a = BlipHandles::default();
+    let mut b = BlipHandles::default();
+    let id = a.insert(77);
+    let other = b.insert(91);
+    assert_eq!(id, other); // Tokens are meaningful only in their own resource.
+    assert_eq!(a.native.remove(&id), Some(77));
+    assert_eq!(b.native.get(&other), Some(&91));
+    assert_ne!(a.insert(77), id);
+    assert_eq!(b.native.remove(&other), Some(91));
+    assert!(blip_position(1.0, 2.0, 3.0));
+    assert!(!blip_position(f32::INFINITY, 2.0, 3.0));
+}
+
 /// Makes `vm` one FiveM scripts run in, with the game's functions. `me` is
 /// our id on the server.
 pub fn enable(m: &Mod, vm: &Vm, info: &Info, me: impl Fn() -> Option<u32> + 'static) -> Result<(), String> {
     let table = vm.lua().create_table().map_err(|e| e.to_string())?;
-    add(&Rc::new(Game { m: m.clone(), handles: RefCell::default(), said: RefCell::default() }), vm, &table, Rc::new(me)).map_err(|e| e.to_string())?;
+    add(&Rc::new(Game { m: m.clone(), handles: RefCell::default(), said: RefCell::default(), blips: RefCell::default() }), vm, &table, Rc::new(me)).map_err(|e| e.to_string())?;
     vm.api("__fivem").raw_set("game", table).map_err(|e| e.to_string())?;
     vm.enable_fivem(info)
+}
+
+fn fuel_level(value: f32) -> Option<f32> {
+    value.is_finite().then(|| value.clamp(0.0, 100.0))
+}
+
+#[test]
+fn script_fuel_is_finite_and_bounded() {
+    assert_eq!(fuel_level(-1.0), Some(0.0));
+    assert_eq!(fuel_level(42.5), Some(42.5));
+    assert_eq!(fuel_level(105.0), Some(100.0));
+    assert_eq!(fuel_level(f32::NAN), None);
+    assert_eq!(fuel_level(f32::INFINITY), None);
 }
 
 fn add(g: &Rc<Game>, vm: &Vm, t: &Table, me: Rc<dyn Fn() -> Option<u32>>) -> mlua::Result<()> {
@@ -399,6 +507,15 @@ fn add(g: &Rc<Game>, vm: &Vm, t: &Table, me: Rc<dyn Fn() -> Option<u32>>) -> mlu
         })?)?;
     }
 
+    give!("GetVehicleFuelLevel", |g, e: Value| g.vehicle(&e).map_or(0.0, |v| {
+        g.handles.borrow().fuel.get(&(v.low, v.high)).copied().unwrap_or(100.0)
+    }));
+    give!("SetVehicleFuelLevel", |g, (e, level): (Value, f32)| {
+        if let (Some(v), Some(level)) = (g.vehicle(&e), fuel_level(level)) {
+            g.handles.borrow_mut().fuel.insert((v.low, v.high), level);
+        }
+    });
+
     give!("PlayerPedId", |g, (): ()| g.number(g.me()));
     let own = me.clone();
     give!("GetPlayerPed", |g, id: i64| {
@@ -449,6 +566,25 @@ fn add(g: &Rc<Game>, vm: &Vm, t: &Table, me: Rc<dyn Fn() -> Option<u32>>) -> mlu
     give!("_vehicles", |g, (): ()| g.all(pool::vehicles()));
     give!("_peds", |g, (): ()| g.all(pool::peds()));
     give!("_objects", |_g, (): ()| Vec::<u32>::new());
+
+    give!("AddBlipForCoord", |g, (x, y, z): (f32, f32, f32)| g.add_blip(x, y, z));
+    give!("AddBlipForRadius", |_g, (_x, _y, _z, _radius): (f32, f32, f32, f32)| 0);
+    give!("DoesBlipExist", |g, id: u32| g.raw_blip(id).is_some());
+    give!("RemoveBlip", |g, id: u32| g.remove_blip(id));
+    give!("SetBlipScale", |g, (id, scale): (u32, f32)| {
+        if let Some(h) = g.raw_blip(id).filter(|_| (0.1..=4.0).contains(&scale)) {
+            let _ = g.m.call(n::SET_BLIP_SCALE, &Args::new().int(h).float(scale));
+        }
+    });
+    give!("SetBlipSprite", |g, (id, sprite): (u32, u32)| {
+        // Only the title's observed chequered race sprite is known; the
+        // GTA V numeric sprite table is not the title's hash table.
+        if let Some(h) = g.raw_blip(id).filter(|_| sprite == 0x7fec_961b) {
+            let _ = g.m.call(n::SET_BLIP_SPRITE, &Args::new().int(h).int(sprite as i32).bool(true));
+        }
+    });
+    give!("SetBlipColour", |_g, (_id, _colour): (u32, i32)| ());
+    give!("SetBlipAlpha", |_g, (_id, _alpha): (u32, i32)| ());
 
     // A thick ray, answered from where everything is: the nearest vehicle or
     // ped within its radius, if nothing stands between it and the one asking.

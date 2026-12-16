@@ -27,6 +27,8 @@ jobs:
         # Tests with a hard time limit (a 7 s deadline, a 200 ms script budget) are too tight for a shared
         # runner, so they run in the next step and report without blocking. --no-fail-fast shows every failure at once.
         run: cargo test --no-fail-fast -p larp-net -p sixm-script -p sixm-server -p sixm -p solo-gpu -- --skip shared_drive_on_a_bad_link --skip memory_is_limited --skip a_line_too_small_drops_old_places_not_messages --skip a_crowd_far_away_stays_fresh_and_recovers
+      - name: Launcher host policy (synthetic local files)
+        run: cargo test --locked -p sixm-launcher portable_host::tests::two_pinned_plays
       - name: Test (long lines, up to three tries each)
         # They measure real waits for 40 s; a busy shared runner now and then goes just over a limit. One that
         # fails three times in a row still blocks.

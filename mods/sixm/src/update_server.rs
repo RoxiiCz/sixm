@@ -255,12 +255,14 @@ pub fn refused(m: &Mod, reason: &str, server: Option<String>) -> Option<&'static
             let fetch = std::thread::Builder::new()
                 .name("sixm-server-build".into())
                 .spawn(move || {
+                    let mods = mods_dir();
                     exact(
                         &from,
                         KEY,
                         want,
                         Extras {
                             keep: keep.as_deref(),
+                            host_receipts: mods.as_deref(),
                             progress: Some(&PROGRESS),
                         },
                     )

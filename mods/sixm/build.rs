@@ -31,6 +31,19 @@ fn main() {
     }
     // The free-roam mod: sixm puts it in place when a player picks a mode.
     println!("cargo:rerun-if-env-changed=SIXM_FREEMODE_DLL");
+    println!("cargo:rerun-if-env-changed=SIXM_HOST_DLL");
+    let host = out.join("sixm_host.dll");
+    if let Some(source) = env::var_os("SIXM_HOST_DLL").map(PathBuf::from) {
+        assert!(source.is_absolute(), "SIXM_HOST_DLL must be absolute");
+        println!("cargo:rerun-if-changed={}", source.display());
+        let bytes = fs::read(source).expect("read the pinned SixM host");
+        assert!(bytes.starts_with(b"MZ") && (4096..=32 * 1024 * 1024).contains(&bytes.len()));
+        fs::write(host, bytes).expect("embed SixM host");
+    } else {
+        assert!(env::var_os("CARGO_FEATURE_NUI_RELEASE").is_none(),
+            "release requires SIXM_HOST_DLL pointing to the pinned host");
+        fs::write(host, []).expect("write empty helper marker");
+    }
     let freemode = out.join("larp_freemode.dll");
     if let Some(source) = env::var_os("SIXM_FREEMODE_DLL").map(PathBuf::from) {
         assert!(source.is_absolute(), "SIXM_FREEMODE_DLL must be absolute");

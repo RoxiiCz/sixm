@@ -132,12 +132,15 @@ work too, but nobody has written down that it does: try it with `mod call` first
 | `bool IS_THIS_MODEL_A_HELI(uint64_t model)` | True when the 64-bit model is a helicopter. Alphabetical between IS_THIS_MODEL_A_BOAT and IS_THIS_MODEL_A_TRAIN. Checked live 2026-12-11 (seasparrow heli, dodo plane, bombora boat, default car). |
 | `bool IS_THIS_MODEL_A_JETSKI(uint64_t model)` | True when the 64-bit model is a jetski (IS_THIS_MODEL_A_BOAT is true for jetskis too). Alphabetical between IS_THIS_MODEL_A_HELI and IS_THIS_MODEL_A_PLANE. Checked live 2026-12-11 (seashark true, dodo false). |
 | `bool IS_THIS_MODEL_A_PLANE(uint64_t model)` | True when the 64-bit model is a plane. Alphabetical between IS_THIS_MODEL_A_BOAT and IS_THIS_MODEL_A_TRAIN. Checked live 2026-12-11 (seasparrow heli, dodo plane, bombora boat, default car). |
+| `bool IS_VEHICLE_SIREN_ON(Vehicle vehicle)` | 0.2.1). True while the vehicle's emergency lights are on. Tested in the game: it follows the lights, not the sound (it read 0 while only the sound ran). |
+| `void _SET_EMERGENCY_VEHICLE_SIREN_STATE(Vehicle vehicle, int state, int p2, int p3)` | 0.2.1). Sets the emergency light pattern, state 0 (off) to 5. GotTwoApples calls the worker with (state, 0, 0); a lightbar fitted after the state was set can reset it. |
 | `void SET_HELI_BLADES_FULL_SPEED(Vehicle vehicle)` | Spins a helicopter's blades up to full speed at once. Between SET_FORCE_VEHICLE_ENGINE_DAMAGE_BY_BULLET and SET_MISSION_TRAIN_AS_NO_LONGER_NEEDED in handler order. Checked live 2026-12-12: a parked heli copy's still rotor turned. |
 | `void SET_HELI_BLADES_SPEED(Vehicle vehicle, float speed)` | Sets a helicopter's blade speed (0 to 1). Right after SET_HELI_BLADES_FULL_SPEED in handler order. Checked live 2026-12-12: 0.0 stopped a spinning rotor. |
 | `void SET_VEHICLE_BODY_HEALTH(Vehicle vehicle, float health)` | Takes 0 to 1; GET reads 0.2 + 0.8 * health. |
 | `void _SET_VEHICLE_DENSITY_MULTIPLIER_CAP(float cap)` | Caps ambient traffic, moving (title+0xA4A7D1C) and parked (title+0xA4A7D24), until set again: unlike the *_THIS_FRAME multipliers the game never resets it. 0 = no new ambient cars; 1 = the game's own. Checked live 2026-12-12 (both floats took 0.5, then 1.0). |
 | `void SET_VEHICLE_DOOR_BROKEN(Vehicle vehicle, int door, bool p2)` | Does nothing while SET_VEHICLE_CAN_BREAK is false. |
 | `void SET_VEHICLE_ENGINE_ON(Vehicle p0, bool p1, bool p2, bool p3)` | (vehicle, on, instantly, disableAutoStart). Live 2026-12-08: turning off needs disableAutoStart true, or a seated driver starts it again. |
+| `void SET_VEHICLE_SIREN(Vehicle vehicle, bool toggle)` | 0.2.1). Turns the vehicle's siren on or off. Tested in the game on the driver's own car: with true and no siren state set it changed nothing seen or heard, and with a state set it added nothing to it. |
 
 ## WEAPON
 

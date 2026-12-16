@@ -73,6 +73,7 @@ pub(super) struct Check {
 
 #[derive(Default)]
 struct Gate {
+    receipt: Option<(Guid,u32,u32,Instant)>,
     pending: Option<Check>,
     later_frame: bool,
     body: Option<Guid>,
@@ -110,6 +111,7 @@ impl Gate {
     fn rearm(&mut self, body: Option<Guid>, now: Instant) {
         self.body = body;
         self.since = body.map(|_| now);
+        self.receipt = None;
         self.swings.clear();
         self.pending = None;
         self.later_frame = false;
@@ -177,6 +179,81 @@ impl Check {
         g.limit(self.from,Instant::now())?;
         Ok(hp)
     }
+}
+
+// A zero loss never goes through APPLY_DAMAGE_TO_PED. Take only the
+// horizontal magnitude; the two local bodies determine its direction.
+fn knockback(actor: Vector3, player: Vector3, i: &Impact) -> Option<[f32; 2]> {
+    if !i.valid_shove() { return None; }
+    let x = player.x - actor.x;
+    let y = player.y - actor.y;
+    let len = x.hypot(y);
+    if !(0.05..=4.).contains(&len) { return None; }
+    let speed = i.impulse[0].hypot(i.impulse[1]).clamp(0.85, 2.);
+    Some([x/len*speed, y/len*speed])
+}
+
+fn shove_allowed(free: bool, grid: bool, moving: bool, ready: bool, alive: bool, on_foot: bool, scene: bool) -> bool {
+    free && !grid && !moving && ready && alive && on_foot && !scene
+}
+
+#[test]
+fn shove_requires_live_free_roam_on_foot_outside_scenes_and_grid() {
+    for bits in 0..128 {
+        let set = |n: u32| bits & (1_i32 << n) != 0;
+        assert_eq!(shove_allowed(set(0),set(1),set(2),set(3),set(4),set(5),set(6)),bits==57);
+    }
+}
+
+pub(super) fn shove(m:&Mod, ped:Guid, actor:Guid, from:u32, hit:&Impact) {
+    let now = Instant::now();
+    let Some((who,cue)) = gate().swings.get(&from).copied() else { return };
+    if who != actor || actor == ped || !shove_allowed(crate::story::free(m),crate::resources::race_grid_busy(),
+        crate::tp::busy(),world::can_take_task(m,ped),life_sample(m,ped,game::health(m,ped)) == Some(false),
+        game::in_any_vehicle(m,ped) == Some(false),crate::scene::alone()) { return; }
+    let check = Check {ped,actor,from,cue,received:now,contact:Vector3::new(hit.at[0],hit.at[1],hit.at[2]),
+        delta:hit.impulse,hp:0};
+    if check.validate(m).is_err() { return; }
+    let (Some(a),Some(b),Some(v)) = (game::coords(m,actor),game::coords(m,ped),world::velocity_read(m,ped)) else { return };
+    let Some([x,y]) = knockback(a,b,hit) else { return };
+    if !v.z.is_finite() || !(v.x.hypot(v.y) <= 7.) { return; }
+    {
+        let mut g = gate();
+        if g.body != Some(ped) || g.swings.get(&from) != Some(&(actor,cue))
+            || !g.reserve(from,Instant::now()) { return; }
+        g.swings.remove(&from);
+    }
+    if hit.ragdoll && !world::trigger_nm_ragdoll(m,ped,crate::takeoff::RAGDOLL_INITIAL_MIN_MS,crate::takeoff::RAGDOLL_INITIAL_MAX_MS) { return; }
+    if world::set_velocity(m,ped,Vector3::new(v.x+x,v.y+y,v.z))
+        && let Some(contact)=hit.shove_id {
+        gate().receipt=Some((ped,from,contact,Instant::now()));
+    }
+}
+
+// This is a post-dispatch pose, not proof of which animation the game chose.
+pub(crate) fn pose_sent(client:&Client, me:Guid, seq:u32, sampled:Instant) {
+    let mut g=gate();
+    let Some((body,to,contact,applied))=g.receipt else {return};
+    let age=sampled.saturating_duration_since(applied);
+    if age<Duration::from_millis(16) {return}
+    g.receipt=None;
+    if body==me && g.body==Some(me) && age<=WAIT {
+        drop(g);
+        client.shove_pose(to,contact,seq);
+    }
+}
+
+#[test]
+fn shove_is_planar_points_away_and_refuses_damage() {
+    let a = Vector3::new(2.,0.,0.);
+    let b = Vector3::new(0.,0.,0.);
+    let mut i = Impact::hit(3,ImpactKind::Push,0,0,[0.;3]);
+    i.impulse = [1.,0.,0.];
+    assert_eq!(knockback(a,b,&i),Some([-1.,0.]));
+    assert_eq!(knockback(b,b,&i),None);
+    i.damage = 1;
+    assert!(i.player_push());
+    assert_eq!(knockback(a,b,&i),None);
 }
 
 pub(super) fn before(m:&Mod, ped:Guid, from:u32, source:Option<Guid>, hit:&Impact) -> Result<Check, Reason> {

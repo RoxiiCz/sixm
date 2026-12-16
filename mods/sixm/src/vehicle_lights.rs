@@ -79,7 +79,7 @@ pub const LIGHT_HASH_BRAKE_LIGHTS: u32 = 0x6D5B_C0DC;
 pub const VEH_SIREN_BITS: u8 = 0x38;
 /// Bit 6 (`0x40`) of `CVehicleLightsComponent + 0x60`: light-dirty flush flag (NOT a player toggle).
 pub const VEH_LIGHT_DIRTY_BIT: u8 = 0x40;
-/// Bitmask for the 6 standard vehicle doors (`0..=5`: FL, FR, RL, RR, Hood, Trunk).
+/// Bitmask for the 6 standard vehicle doors (`0..=5`: front left, rear left, front right, rear right, hood, boot, as this game numbers them).
 pub const STANDARD_DOORS_MASK: u8 = (1 << crate::world::DOORS) - 1;
 
 // ---------------------------------------------------------------------------
@@ -997,61 +997,17 @@ impl VehicleLightsApplied {
             self.reset();
             return;
         }
-        let has_set_lights_state = m.native_exists(SET_LIGHTS_STATE);
-
         if self.horn.is_on() && m.native_exists(STOP_VEHICLE_HORN) {
             m.call(STOP_VEHICLE_HORN, &Args::new().guid(veh));
         }
         if self.touched_headlights {
-            if m.native_exists(SET_HEADLIGHT_STATE_OF_VEHICLE) {
-                m.call(
-                    SET_HEADLIGHT_STATE_OF_VEHICLE,
-                    &Args::new().guid(veh).int(0).int(0).int(0),
-                );
-            }
-            if m.native_exists(n::SET_VEHICLE_LIGHTS) {
-                m.call(n::SET_VEHICLE_LIGHTS, &Args::new().guid(veh).int(0));
-            }
+            release_headlights(m, veh);
         }
         if self.touched_high_beams {
-            if has_set_lights_state {
-                m.call(
-                    SET_LIGHTS_STATE,
-                    &Args::new()
-                        .guid(veh)
-                        .uint(LIGHT_HASH_HIGH_BEAMS)
-                        .bool(false)
-                        .int(0)
-                        .int(0),
-                );
-            }
-            if m.native_exists(SET_VEHICLE_FULLBEAM) {
-                m.call(SET_VEHICLE_FULLBEAM, &Args::new().guid(veh).bool(false));
-            }
+            release_high_beams(m, veh);
         }
         if self.touched_indicators {
-            if has_set_lights_state {
-                for hash in [
-                    LIGHT_HASH_HAZARD,
-                    LIGHT_HASH_INDICATOR_LEFT,
-                    LIGHT_HASH_INDICATOR_RIGHT,
-                ] {
-                    m.call(
-                        SET_LIGHTS_STATE,
-                        &Args::new().guid(veh).uint(hash).bool(false).int(0).int(0),
-                    );
-                }
-            }
-            if m.native_exists(SET_VEHICLE_INDICATOR_LIGHTS) {
-                m.call(
-                    SET_VEHICLE_INDICATOR_LIGHTS,
-                    &Args::new().guid(veh).int(1).bool(false),
-                );
-                m.call(
-                    SET_VEHICLE_INDICATOR_LIGHTS,
-                    &Args::new().guid(veh).int(0).bool(false),
-                );
-            }
+            release_indicators(m, veh);
         }
         if self.brake_lights.applied == Some(true) && m.native_exists(SET_VEHICLE_BRAKE_LIGHTS) {
             m.call(
@@ -1569,6 +1525,224 @@ impl LightsHold {
 
 static LOCAL_HOLD: Mutex<LightsHold> = Mutex::new(LightsHold::new());
 
+/// Sets the headlight mode (on or off) and the high-beam channel, by whichever natives
+/// exist. Returns whether the mode and whether the high beams were written, so the
+/// caller knows what to put back later.
+pub(crate) fn write_headlights(m: &Mod, veh: Guid, on: bool, high_beams: bool) -> (bool, bool) {
+    (write_low_beams(m, veh, on), write_high_beams(m, veh, high_beams))
+}
+
+/// A local script's low-beam hold does not write the high-beam channel.
+pub(crate) fn write_low_beams(m: &Mod, veh: Guid, on: bool) -> bool {
+    let mode = if on { 2 } else { 1 };
+    let mut head = false;
+    if m.native_exists(SET_HEADLIGHT_STATE_OF_VEHICLE) {
+        m.call(
+            SET_HEADLIGHT_STATE_OF_VEHICLE,
+            &Args::new().guid(veh).int(mode).int(0).int(0),
+        );
+        head = true;
+    }
+    if m.native_exists(n::SET_VEHICLE_LIGHTS) {
+        m.call(n::SET_VEHICLE_LIGHTS, &Args::new().guid(veh).int(mode));
+        head = true;
+    }
+    head
+}
+
+/// Write only the high-beam channel.
+pub(crate) fn write_high_beams(m: &Mod, veh: Guid, high_beams: bool) -> bool {
+    let mut high = false;
+    if m.native_exists(SET_LIGHTS_STATE) {
+        m.call(
+            SET_LIGHTS_STATE,
+            &Args::new()
+                .guid(veh)
+                .uint(LIGHT_HASH_HIGH_BEAMS)
+                .bool(high_beams)
+                .int(0)
+                .int(0),
+        );
+        high = true;
+    } else if m.native_exists(SET_VEHICLE_FULLBEAM) {
+        m.call(
+            SET_VEHICLE_FULLBEAM,
+            &Args::new().guid(veh).bool(high_beams),
+        );
+        high = true;
+    }
+    high
+}
+
+/// Hands the headlight mode back to the game's own (automatic).
+pub(crate) fn release_headlights(m: &Mod, veh: Guid) {
+    if m.native_exists(SET_HEADLIGHT_STATE_OF_VEHICLE) {
+        m.call(
+            SET_HEADLIGHT_STATE_OF_VEHICLE,
+            &Args::new().guid(veh).int(0).int(0).int(0),
+        );
+    }
+    if m.native_exists(n::SET_VEHICLE_LIGHTS) {
+        m.call(n::SET_VEHICLE_LIGHTS, &Args::new().guid(veh).int(0));
+    }
+}
+
+/// Puts the high-beam channel off.
+pub(crate) fn release_high_beams(m: &Mod, veh: Guid) {
+    if m.native_exists(SET_LIGHTS_STATE) {
+        m.call(
+            SET_LIGHTS_STATE,
+            &Args::new()
+                .guid(veh)
+                .uint(LIGHT_HASH_HIGH_BEAMS)
+                .bool(false)
+                .int(0)
+                .int(0),
+        );
+    }
+    if m.native_exists(SET_VEHICLE_FULLBEAM) {
+        m.call(SET_VEHICLE_FULLBEAM, &Args::new().guid(veh).bool(false));
+    }
+}
+
+/// Sets the indicators or hazards: the left, right and hazard channels are exclusive,
+/// each written (priority-4 locked against steering auto-cancel). Returns whether any
+/// native existed to write them.
+pub(crate) fn write_indicators(m: &Mod, veh: Guid, mode: IndicatorMode) -> bool {
+    if m.native_exists(SET_LIGHTS_STATE) {
+        let set_ch = |hash: u32, on: bool| {
+            m.call(
+                SET_LIGHTS_STATE,
+                &Args::new().guid(veh).uint(hash).bool(on).int(0).int(0),
+            );
+        };
+        match mode {
+            IndicatorMode::Off => {
+                set_ch(LIGHT_HASH_HAZARD, false);
+                set_ch(LIGHT_HASH_INDICATOR_LEFT, false);
+                set_ch(LIGHT_HASH_INDICATOR_RIGHT, false);
+            }
+            IndicatorMode::Left => {
+                set_ch(LIGHT_HASH_HAZARD, false);
+                set_ch(LIGHT_HASH_INDICATOR_RIGHT, false);
+                set_ch(LIGHT_HASH_INDICATOR_LEFT, true);
+            }
+            IndicatorMode::Right => {
+                set_ch(LIGHT_HASH_HAZARD, false);
+                set_ch(LIGHT_HASH_INDICATOR_LEFT, false);
+                set_ch(LIGHT_HASH_INDICATOR_RIGHT, true);
+            }
+            IndicatorMode::Hazard => {
+                set_ch(LIGHT_HASH_INDICATOR_LEFT, false);
+                set_ch(LIGHT_HASH_INDICATOR_RIGHT, false);
+                set_ch(LIGHT_HASH_HAZARD, true);
+            }
+        }
+        true
+    } else if m.native_exists(SET_VEHICLE_INDICATOR_LIGHTS) {
+        let set_ind = |is_left: i32, on: bool| {
+            m.call(
+                SET_VEHICLE_INDICATOR_LIGHTS,
+                &Args::new().guid(veh).int(is_left).bool(on),
+            );
+        };
+        match mode {
+            IndicatorMode::Off => {
+                set_ind(1, false);
+                set_ind(0, false);
+            }
+            IndicatorMode::Left => {
+                set_ind(0, false);
+                set_ind(1, true);
+            }
+            IndicatorMode::Right => {
+                set_ind(1, false);
+                set_ind(0, true);
+            }
+            IndicatorMode::Hazard => {
+                set_ind(1, true);
+                set_ind(0, true);
+            }
+        }
+        true
+    } else {
+        false
+    }
+}
+
+/// Puts every indicator and hazard channel off.
+pub(crate) fn release_indicators(m: &Mod, veh: Guid) {
+    if m.native_exists(SET_LIGHTS_STATE) {
+        for hash in [
+            LIGHT_HASH_HAZARD,
+            LIGHT_HASH_INDICATOR_LEFT,
+            LIGHT_HASH_INDICATOR_RIGHT,
+        ] {
+            m.call(
+                SET_LIGHTS_STATE,
+                &Args::new().guid(veh).uint(hash).bool(false).int(0).int(0),
+            );
+        }
+    }
+    if m.native_exists(SET_VEHICLE_INDICATOR_LIGHTS) {
+        m.call(
+            SET_VEHICLE_INDICATOR_LIGHTS,
+            &Args::new().guid(veh).int(1).bool(false),
+        );
+        m.call(
+            SET_VEHICLE_INDICATOR_LIGHTS,
+            &Args::new().guid(veh).int(0).bool(false),
+        );
+    }
+}
+
+/// Sets the emergency light pattern (`0..=5`; 0 is off). The game makes the siren
+/// sound with its own button and this does not touch that.
+pub(crate) fn write_siren(m: &Mod, veh: Guid, level: u8) {
+    if m.native_exists(SET_EMERGENCY_VEHICLE_SIREN_STATE) {
+        m.call(
+            SET_EMERGENCY_VEHICLE_SIREN_STATE,
+            &Args::new()
+                .guid(veh)
+                .uint(u32::from(level.min(MAX_SIREN_LEVEL)))
+                .int(0)
+                .int(0),
+        );
+    }
+}
+
+/// The emergency light pattern the game shows now.
+pub(crate) fn read_siren(m: &Mod, veh: Guid) -> Option<SirenReadback> {
+    read_siren_level(m, veh, None)
+}
+
+/// Low beam and indicators as the game shows them, once its light entries have
+/// streamed in (before that a read of "off" proves nothing).
+pub(crate) fn read_settled(m: &Mod, veh: Guid) -> (Option<bool>, Option<IndicatorMode>) {
+    let raw = read_vehicle_lights_raw(m, veh);
+    if raw.entries_ready() {
+        (raw.low_beam, raw.decode_indicators())
+    } else {
+        (None, None)
+    }
+}
+
+pub(crate) fn read_high_settled(m: &Mod, veh: Guid) -> Option<bool> {
+    let raw = read_vehicle_lights_raw(m, veh);
+    if raw.entries_ready() { raw.high_beam } else { None }
+}
+
+/// What `car.lights()` tells a script about the car it drives.
+pub(crate) fn read_own(m: &Mod, veh: Guid) -> crate::car_lights::Reading {
+    let (raw, comp_byte) = read_vehicle_lights_raw_with_comp(m, veh);
+    crate::car_lights::Reading {
+        headlights: raw.decode().0,
+        high_beams: raw.decode().1,
+        indicators: raw.decode_indicators(),
+        siren: read_siren_level(m, veh, comp_byte).map(|rb| rb.level().min(MAX_SIREN_LEVEL)),
+    }
+}
+
 /// Applies remote vehicle lights, high beams, brake lights, indicators/hazards, siren
 /// levels (`0..=5`) with lightbar-streaming retries and `SET_SIREN_WITH_NO_DRIVER`, and
 /// 300 ms horn slices with clean release.
@@ -1679,100 +1853,15 @@ pub(crate) fn apply(
     );
     let apply_ind = applied.indicators.step(want_ind, live_ind, now_ms);
 
-    let has_set_lights_state = m.native_exists(SET_LIGHTS_STATE);
-
     if apply_lights.is_some() || apply_high.is_some() {
-        let mode = if want_lights { 2 } else { 1 };
-        if m.native_exists(SET_HEADLIGHT_STATE_OF_VEHICLE) {
-            m.call(
-                SET_HEADLIGHT_STATE_OF_VEHICLE,
-                &Args::new().guid(veh).int(mode).int(0).int(0),
-            );
-            applied.touched_headlights = true;
-        }
-        if m.native_exists(n::SET_VEHICLE_LIGHTS) {
-            m.call(n::SET_VEHICLE_LIGHTS, &Args::new().guid(veh).int(mode));
-            applied.touched_headlights = true;
-        }
-        if has_set_lights_state {
-            m.call(
-                SET_LIGHTS_STATE,
-                &Args::new()
-                    .guid(veh)
-                    .uint(LIGHT_HASH_HIGH_BEAMS)
-                    .bool(want_high_beams)
-                    .int(0)
-                    .int(0),
-            );
-            applied.touched_high_beams = true;
-        } else if m.native_exists(SET_VEHICLE_FULLBEAM) {
-            m.call(
-                SET_VEHICLE_FULLBEAM,
-                &Args::new().guid(veh).bool(want_high_beams),
-            );
-            applied.touched_high_beams = true;
-        }
+        let (head, high) = write_headlights(m, veh, want_lights, want_high_beams);
+        applied.touched_headlights |= head;
+        applied.touched_high_beams |= high;
     }
 
     // 3. Left/right indicators & mutually-exclusive hazards (priority-4 locked against steering auto-cancel).
     if let Some(ind_mode) = apply_ind {
-        if has_set_lights_state {
-            let set_ch = |hash: u32, on: bool| {
-                m.call(
-                    SET_LIGHTS_STATE,
-                    &Args::new().guid(veh).uint(hash).bool(on).int(0).int(0),
-                );
-            };
-            match ind_mode {
-                IndicatorMode::Off => {
-                    set_ch(LIGHT_HASH_HAZARD, false);
-                    set_ch(LIGHT_HASH_INDICATOR_LEFT, false);
-                    set_ch(LIGHT_HASH_INDICATOR_RIGHT, false);
-                }
-                IndicatorMode::Left => {
-                    set_ch(LIGHT_HASH_HAZARD, false);
-                    set_ch(LIGHT_HASH_INDICATOR_RIGHT, false);
-                    set_ch(LIGHT_HASH_INDICATOR_LEFT, true);
-                }
-                IndicatorMode::Right => {
-                    set_ch(LIGHT_HASH_HAZARD, false);
-                    set_ch(LIGHT_HASH_INDICATOR_LEFT, false);
-                    set_ch(LIGHT_HASH_INDICATOR_RIGHT, true);
-                }
-                IndicatorMode::Hazard => {
-                    set_ch(LIGHT_HASH_INDICATOR_LEFT, false);
-                    set_ch(LIGHT_HASH_INDICATOR_RIGHT, false);
-                    set_ch(LIGHT_HASH_HAZARD, true);
-                }
-            }
-            applied.touched_indicators = true;
-        } else if m.native_exists(SET_VEHICLE_INDICATOR_LIGHTS) {
-            let set_ind = |is_left: i32, on: bool| {
-                m.call(
-                    SET_VEHICLE_INDICATOR_LIGHTS,
-                    &Args::new().guid(veh).int(is_left).bool(on),
-                );
-            };
-            match ind_mode {
-                IndicatorMode::Off => {
-                    set_ind(1, false);
-                    set_ind(0, false);
-                }
-                IndicatorMode::Left => {
-                    set_ind(0, false);
-                    set_ind(1, true);
-                }
-                IndicatorMode::Right => {
-                    set_ind(1, false);
-                    set_ind(0, true);
-                }
-                IndicatorMode::Hazard => {
-                    set_ind(1, true);
-                    set_ind(0, true);
-                }
-            }
-            applied.touched_indicators = true;
-        }
+        applied.touched_indicators |= write_indicators(m, veh, ind_mode);
     }
 
     // 4. Brake lights (edge-triggered, locks/unlocks `LIGHT_HASH_BRAKE_LIGHTS`).

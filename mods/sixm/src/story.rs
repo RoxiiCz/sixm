@@ -42,6 +42,19 @@ static OWN: AtomicU8 = AtomicU8::new(0);
 /// that two such tests never read each other's.
 #[cfg(test)]
 pub(crate) static MODE_TEST: Mutex<()> = Mutex::new(());
+
+/// Use the same serialized mode as the switch tests without a real game or mode file.
+#[cfg(test)]
+pub(crate) fn test_free_roam(run: impl FnOnce()) {
+    struct Restore(u8);
+    impl Drop for Restore {
+        fn drop(&mut self) { OWN.store(self.0, Ordering::Relaxed); }
+    }
+    let _lock = MODE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let _restore = Restore(OWN.swap(FREE, Ordering::Relaxed));
+    run();
+}
+
 /// Whether the free-roam mod was there when the switch under way began.
 static OTHER: AtomicBool = AtomicBool::new(false);
 /// Its note then.
