@@ -302,6 +302,14 @@ pub(crate) fn rising_seq(prev: u32) -> u32 {
     if now.wrapping_sub(prev).wrapping_sub(1) < u32::MAX / 2 { now } else { prev.wrapping_add(1) }
 }
 
+/// How often [`set_name`] saved a name, so a copy of [`name`] knows when
+/// to read it again.
+static NAME_CHANGES: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn name_changes() -> u32 {
+    NAME_CHANGES.load(Ordering::Acquire)
+}
+
 pub fn name(m: &Mod) -> String {
     std::fs::read_to_string(m.data_dir().join("name.txt")).ok()
         // No more of it than a server reads.
@@ -320,6 +328,7 @@ pub fn set_name(m: &Mod, name: &str) -> Result<String, String> {
     let name = larp_net::names::softened(&name).ok_or("that name is not allowed; choose another")?;
     std::fs::create_dir_all(m.data_dir()).map_err(|e| e.to_string())?;
     std::fs::write(m.data_dir().join("name.txt"), &name).map_err(|e| e.to_string())?;
+    NAME_CHANGES.fetch_add(1, Ordering::AcqRel);
     Ok(format!("name set to {name} (takes effect at the next connect)"))
 }
 

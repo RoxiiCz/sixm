@@ -219,6 +219,8 @@ struct Shared {
     out: Vec<Out>,
     view: Option<View>,
     me: Option<(u32, String)>,
+    /// The saved name's change count `me` was read at ([`crate::net::name_changes`]).
+    me_name: u32,
     player_blips: bool,
     /// What the race resource asked the map to show (`race.marks`).
     race_marks: Vec<crate::race::Mark>,
@@ -1423,6 +1425,24 @@ fn drop_claims(shared: &RefCell<Shared>, name: &str) {
     crate::script_cam::release(name);
 }
 
+/// Whether `players.me()`'s copy of the saved name must be read again: a
+/// new id (joined, or left), or a name saved since it was read.
+fn me_stale(me: Option<&(u32, String)>, id: Option<u32>, read_at: u32, changes: u32) -> bool {
+    me.map(|(id, _)| *id) != id || read_at != changes
+}
+
+#[test]
+fn the_saved_name_is_read_on_a_new_id_or_a_new_name_only() {
+    let me = (7, "Ada".to_string());
+    // The same id, no name saved since: every frame after the first.
+    assert!(!me_stale(Some(&me), Some(7), 3, 3));
+    assert!(me_stale(None, Some(7), 3, 3), "joined");
+    assert!(me_stale(Some(&me), Some(8), 3, 3), "another id");
+    assert!(me_stale(Some(&me), None, 3, 3), "left");
+    assert!(me_stale(Some(&me), Some(7), 3, 4), "a name saved");
+    assert!(!me_stale(None, None, 0, 0), "not joined: nothing to read");
+}
+
 /// Only the failing handler's new claims are lost. Never undo a release.
 fn run_started(shared: &RefCell<Shared>, vm: &Vm) -> Vec<String> {
     let owner = vm.name();
@@ -1668,7 +1688,14 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
         rt.finish_change(|rt, name| rt.stop(m, name));
         {
             let mut s = rt.shared.borrow_mut();
-            s.me = view.as_ref().and_then(|v| v.id).map(|id| (id, crate::net::name(m)));
+            // The saved name is a file: read it on a new id or a new name,
+            // not every frame (it was most of the resources' time a frame).
+            let id = view.as_ref().and_then(|v| v.id);
+            let changes = crate::net::name_changes();
+            if me_stale(s.me.as_ref(), id, s.me_name, changes) {
+                s.me = id.map(|id| (id, crate::net::name(m)));
+                s.me_name = changes;
+            }
             crate::script_map::refresh(client.and(view.as_ref()).filter(|v| v.id.is_some()));
             s.view = view;
         }
