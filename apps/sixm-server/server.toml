@@ -44,7 +44,8 @@ traffic = 0.6      # free roam: 0 stops new traffic, 1 is normal
 people = 1.0       # free roam: 0 stops new pedestrians, 1 is normal
 
 # Upload saving. A player standing still is sent 4-5 times a second instead of
-# 20; anything that changes goes at once. false: every update, as before.
+# 20; anything that changes goes at once. Standing about or sitting in a car:
+# every other pose. false: every update, as before.
 idle_heartbeat = true
 
 # The folder of resources: what makes this server's game (chat is one).

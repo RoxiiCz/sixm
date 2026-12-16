@@ -174,16 +174,9 @@ fn unchanged(a: &[u8], b: &[u8]) -> bool {
     let count = body[..n.div_ceil(8)].iter().map(|m| m.count_ones() as usize).sum::<usize>();
     let end = start + 6 * count;
     let (Some(x), Some(y)) = (a.get(start..end), b.get(start..end)) else { return false };
-    let turns = x.chunks_exact(6).zip(y.chunks_exact(6)).enumerate().all(|(i, (p, q))| {
-        let word = |q: &[u8]| {
-            let mut w = [0; 8];
-            w[..6].copy_from_slice(q);
-            u64::from_le_bytes(w) & if i < 40 { !(1u64 << 47) } else { u64::MAX }
-        };
-        let (p, q) = (word(p), word(q));
-        (p ^ q) & (3 | 1 << 47) == 0
-            && (0..3).all(|k| ((p >> (2 + 15 * k)) & 32767).abs_diff((q >> (2 + 15 * k)) & 32767) <= 64)
-    });
+    // As turns, not bytes: where two parts of a rotation are about as large,
+    // which one the codec leaves out flips between poses of one rotation.
+    let turns = x.chunks_exact(6).zip(y.chunks_exact(6)).all(|(p, q)| near_turns(p, q));
     let (x, y) = (&a[end..], &b[end..]);
     let Some(&places) = y.first() else { return false };
     let size = 1 + 8 * usize::from(places);
@@ -195,6 +188,42 @@ fn unchanged(a: &[u8], b: &[u8]) -> bool {
             p[..2] == q[..2] && (0..3).all(|k| (v(p, k) - v(q, k)).abs() <= 2)
         })
         && x[size..] == y[size..]
+}
+/// A coded rotation (pose.rs `pack_quat`) as a turn, in f64: its bit 47,
+/// the playback stamp's, is not read.
+fn as_turn(q: &[u8]) -> [f64; 4] {
+    let mut w = [0; 8];
+    w[..6].copy_from_slice(&q[..6]);
+    let bits = u64::from_le_bytes(w);
+    let big = (bits & 3) as usize;
+    let mut r = [0.0; 4];
+    let mut sum = 0.0;
+    for (k, i) in (0..4).filter(|&i| i != big).enumerate() {
+        let v = (((bits >> (2 + 15 * k)) & 32767) as f64 / 16383.0 - 1.0) / std::f64::consts::SQRT_2;
+        r[i] = v;
+        sum += v * v;
+    }
+    r[big] = (1.0 - sum).max(0.0).sqrt();
+    r
+}
+/// Within two steps of the compact codec (64 of a part's 15 bits), as turns.
+fn near_turns(x: &[u8], y: &[u8]) -> bool {
+    let (p, q) = (as_turn(x), as_turn(y));
+    let dot = (0..4).map(|k| p[k] * q[k]).sum::<f64>().abs().min(1.0);
+    let step = 64.0 / 16383.0 / std::f64::consts::SQRT_2;
+    1.0 - dot * dot <= step * step
+}
+#[test]
+fn a_rotation_is_the_same_whichever_part_the_codec_left_out() {
+    // One turn, its two largest parts as large: coded leaving out either.
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    let (a, b) = (super::pack_quat([half, half + 1e-5, 0.0, 0.0]), super::pack_quat([half + 1e-5, half, 0.0, 0.0]));
+    assert_ne!(a[0] & 3, b[0] & 3, "the codec named different parts");
+    assert!(near_turns(&a, &b));
+    // A turn a degree off is not the same.
+    let c = super::pack_quat([0.0, 0.0, (0.5f32).to_radians().sin(), (0.5f32).to_radians().cos()]);
+    let d = super::pack_quat([0.0, 0.0, 0.0, 1.0]);
+    assert!(!near_turns(&c, &d));
 }
 fn advance(prev: f64, dt: f64, goal: f64) -> f64 {
     if dt > 350. || (goal - prev - dt).abs() > 500. {

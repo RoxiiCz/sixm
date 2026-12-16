@@ -2280,7 +2280,9 @@ mod tests {
         let rid=wait_for(&rider,|v|v.players.len()==2).id.unwrap();
         driver.spawn_object(ObjectKind::Vehicle,99,[0.;3],0.);
         let car=wait_for(&observer,|v|!v.objects.is_empty()).objects.into_values().next().unwrap();
-        let ride=|seq,parent,x|rider.send_state(PlayerState{seq,seat:0,vehicle:99,seat_parent:parent,
+        // A second apart by the rider's clock: a sitting rider's states saying
+        // nothing new go only once the gap would grow too long (crate::idle).
+        let ride=|seq:u32,parent,x|rider.send_state(PlayerState{seq,time:seq*1000,seat:0,vehicle:99,seat_parent:parent,
             pos:[x,0.,0.],flags:flags::IN_VEHICLE,..Default::default()});
         let seen=|seq|wait_for(&observer,|v|v.states.get(&rid).is_some_and(|(s,_)|s.seq==seq)).states[&rid].0;
         ride(1,car.id,0.); assert_eq!(seen(1).seat_parent,car.id);
