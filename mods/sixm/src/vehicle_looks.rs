@@ -777,6 +777,9 @@ pub struct LocalVehicleLooksTracker {
     active_object_id: Option<u32>,
     active_model: u64,
     next_poll_at: Option<Instant>,
+    /// The object `next_poll_at` was set for: another one is read at once,
+    /// this one not before its time, even while nothing of it was sent.
+    polled_object: Option<u32>,
     /// Highest version seen from the server or sent, per object.
     versions: HashMap<u32, u32>,
     /// The reading changes are compared with, for the current ownership and
@@ -808,6 +811,7 @@ impl LocalVehicleLooksTracker {
             active_object_id: None,
             active_model: 0,
             next_poll_at: None,
+            polled_object: None,
             versions: HashMap::new(),
             last_sent_canon: None,
             last_sent_wire: None,
@@ -959,6 +963,7 @@ impl LocalVehicleLooksTracker {
         self.active_object_id = None;
         self.active_model = 0;
         self.next_poll_at = None;
+        self.polled_object = None;
         self.last_sent_canon = None;
         self.last_sent_wire = None;
         self.pending_change = None;
@@ -984,14 +989,18 @@ impl LocalVehicleLooksTracker {
         if self.handover != Handover::Clear || self.unconfirmed.is_some() {
             return false;
         }
-        if object_id.is_some() && self.active_object_id != object_id {
+        // A car never sent (a stock street car reads as nothing) is not the
+        // active one: without `polled_object` it was read every frame, for
+        // every such car we own (80 owned cars: 1.5 ms a frame, 2026-12-16).
+        if object_id.is_some() && self.active_object_id != object_id && self.polled_object != object_id {
             return true;
         }
         self.next_poll_at.is_none_or(|t| now >= t)
     }
 
     /// Records a poll attempt, so an unreadable car is not read every frame.
-    pub fn mark_polled(&mut self, now: Instant) {
+    pub fn mark_polled(&mut self, object_id: Option<u32>, now: Instant) {
+        self.polled_object = object_id;
         self.next_poll_at = Some(now + self.poll_interval);
     }
 
@@ -1553,7 +1562,7 @@ pub(crate) fn drive_local(
     }
 
     if tracker.poll_due(Some(object_id), now) {
-        tracker.mark_polled(now);
+        tracker.mark_polled(Some(object_id), now);
         if let Some(reading) = read(m, car, model) {
             let _ = tracker.observe(object_id, model, &reading, now);
         }
@@ -1822,6 +1831,24 @@ mod tests {
             split_confirmed(&[0xB1, 0xC1, 0xC1], &fitted),
             (1, vec![0xC1])
         );
+    }
+
+    #[test]
+    fn a_car_that_reads_as_nothing_waits_its_turn() {
+        let mut tracker = LocalVehicleLooksTracker::default();
+        tracker.set_poll_interval(VEHICLE_LOOKS_IDLE_POLL_INTERVAL);
+        let t0 = Instant::now();
+        // A stock car: read, nothing to observe or send.
+        assert!(tracker.poll_due(Some(7), t0));
+        tracker.mark_polled(Some(7), t0);
+        assert!(!tracker.poll_due(Some(7), t0 + Duration::from_millis(16)), "not every frame");
+        assert!(!tracker.poll_due(Some(7), t0 + VEHICLE_LOOKS_IDLE_POLL_INTERVAL - Duration::from_millis(1)));
+        assert!(tracker.poll_due(Some(7), t0 + VEHICLE_LOOKS_IDLE_POLL_INTERVAL));
+        // Another car is read at once.
+        assert!(tracker.poll_due(Some(8), t0 + Duration::from_millis(16)));
+        // Leaving the car forgets it: read at once when it is ours again.
+        tracker.on_leave_driver_seat();
+        assert!(tracker.poll_due(Some(7), t0 + Duration::from_millis(32)));
     }
 
     #[test]
