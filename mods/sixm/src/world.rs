@@ -1196,6 +1196,46 @@ pub fn shoot(m: &Mod, ped: Guid, at: Vector3, weapon: u64) {
     );
 }
 
+/// The weapon a shot was made with: the one it names, or, with the hands
+/// empty (as a throw reports itself: the thrown thing has left them), the one
+/// the copy held just before.
+pub fn shot_weapon(weapon: u64, held: u64) -> u64 {
+    if weapon == 0 || weapon == UNARMED { held } else { weapon }
+}
+
+#[test]
+fn a_throw_is_told_by_what_was_held() {
+    const BAT: u64 = 0x29e4_8687;
+    assert_eq!(shot_weapon(UNARMED, BAT), BAT);
+    assert_eq!(shot_weapon(0, BAT), BAT);
+    assert_eq!(shot_weapon(PISTOL, BAT), PISTOL);
+    // Empty hands before and after: a pistol, as ever.
+    assert_eq!(shot_weapon(UNARMED, UNARMED), UNARMED);
+}
+
+/// Whether a shot with `weapon` is a bullet. A thrown bat or knife comes as
+/// a shot too (the shooting bit with that weapon): a bullet for it was a
+/// pistol shot from a bat in hand. The throw's movement is in the thrower's
+/// poses. Bare hands and an unknown weapon stay a pistol, as [`shoot`] shows
+/// them; so does a weapon when the title cannot say.
+pub fn fires_bullets(m: &Mod, weapon: u64) -> bool {
+    if weapon == 0 || weapon == UNARMED {
+        return true;
+    }
+    static GUNS: std::sync::Mutex<Vec<(u64, bool)>> = std::sync::Mutex::new(Vec::new());
+    let Ok(mut guns) = GUNS.lock() else { return true };
+    if let Some(&(_, gun)) = guns.iter().find(|(w, _)| *w == weapon) {
+        return gun;
+    }
+    // Weapon hashes are 32-bit here (see UNARMED).
+    let Some(gun) = m.call(n::IS_WEAPON_A_GUN, &Args::new().int(weapon as u32 as i32)).map(|r| r.bool()) else { return true };
+    m.log(&format!("weapon {weapon:x}: a gun: {gun}"));
+    if guns.len() < 64 {
+        guns.push((weapon, gun));
+    }
+    gun
+}
+
 /// `TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD` (title+0x44C5F80): the ped
 /// goes to `to` with its weapon raised at `aim`, without firing. Slots: ped,
 /// destination, aim point, speed, how close is there, then 1 and flag 16

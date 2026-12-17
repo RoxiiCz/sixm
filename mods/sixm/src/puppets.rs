@@ -333,6 +333,13 @@ type AimKept = (Instant, [f32; 3], u64);
 /// while they aim or fire, and the last one for [`AIM_HOLD`] after. A
 /// reload, another weapon, a fall, a death or a seat lowers it at once.
 fn weapon_up(kept: &mut Option<AimKept>, s: &PlayerState, now: Instant) -> Option<[f32; 3]> {
+    // Bare hands held up without a blow is a player looking around: their
+    // body keeps its heading (only their head turns, and their poses carry
+    // that). Raising and aiming the copy turned all of it to the point.
+    if s.weapon == world::UNARMED && s.flags & flags::SHOOTING == 0 {
+        *kept = None;
+        return None;
+    }
     if s.vehicle == 0 && s.flags & (flags::AIMING | flags::SHOOTING) != 0 && s.aim != [0.0; 3] {
         *kept = Some((now, s.aim, s.weapon));
         return Some(s.aim);
@@ -346,6 +353,21 @@ fn weapon_up(kept: &mut Option<AimKept>, s: &PlayerState, now: Instant) -> Optio
             None
         }
     }
+}
+
+#[test]
+fn a_player_looking_around_with_bare_hands_keeps_their_body_where_it_faces() {
+    let t = Instant::now();
+    let aim = [10.0, 20.0, 1.0];
+    let looking = PlayerState { flags: flags::AIMING, aim, weapon: world::UNARMED, health: 200, ..Default::default() };
+    let mut kept = None;
+    assert_eq!(weapon_up(&mut kept, &looking, t), None);
+    assert!(kept.is_none());
+    // Drawn, the same aim raises it.
+    let armed = PlayerState { weapon: 7, ..looking };
+    assert_eq!(weapon_up(&mut kept, &armed, t), Some(aim));
+    // Holstered again, it comes down at once rather than held through the gap.
+    assert_eq!(weapon_up(&mut kept, &looking, t + Duration::from_millis(50)), None);
 }
 
 #[test]
@@ -450,13 +472,26 @@ fn due_shots(seen: &mut Option<u32>, history: &VecDeque<(PlayerState, Instant)>,
     let mut shots = Vec::new();
     let from = last;
     let mut last = last;
-    for (s, _) in history.iter().filter(|(s, _)| newer(s.seq, from)) {
+    // The last weapon its player held: a throw reports empty hands (the
+    // thrown thing has left them) with the shooting bit, so the shot is
+    // told by what was in them the state before.
+    let mut held = 0;
+    for (s, _) in history.iter() {
+        if !newer(s.seq, from) {
+            if s.weapon != 0 && s.weapon != world::UNARMED {
+                held = s.weapon;
+            }
+            continue;
+        }
         if !reached(s.time) {
             break;
         }
         last = s.seq;
         if s.flags & flags::SHOOTING != 0 && s.vehicle == 0 && s.aim != [0.0; 3] && upto.wrapping_sub(s.time) <= SHOT_STALE {
-            shots.push((s.aim, s.weapon, s.seq));
+            shots.push((s.aim, world::shot_weapon(s.weapon, held), s.seq));
+        }
+        if s.weapon != 0 && s.weapon != world::UNARMED {
+            held = s.weapon;
         }
     }
     *seen = Some(last);
@@ -4646,6 +4681,9 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
     }
     // Post-hit physics can strand a crouched owner before steering runs.
     if player_replica && p.handback != Handback::Idle && recover_knockdown(m, p, ped, s) { return; }
+    // What the copy held before this state: a throw comes with the hands
+    // already empty (the bat has left them), the shooting bit with it.
+    let held = p.weapon;
     if s.weapon != p.weapon && p.armed_at.is_none_or(|at| at.elapsed() >= ARM_EVERY) {
         p.armed_at = Some(Instant::now());
         if world::set_weapon(m, ped, s.weapon) {
@@ -4661,11 +4699,15 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
                 crate::pvplog::line("shot_play", &format!("id={id} seq={seq} tt={} since={} wpn={weapon:x}", s.time, p.shot_at.map_or(-1, |at| at.elapsed().as_millis() as i64)));
             }
             p.shot_at = Some(Instant::now());
-            world::shoot(m, ped, v3(aim), weapon);
+            if world::fires_bullets(m, world::shot_weapon(weapon, held)) {
+                world::shoot(m, ped, v3(aim), weapon);
+            }
         }
     } else if s.flags & flags::SHOOTING != 0 && s.aim != [0.0; 3] && p.shot_at.is_none_or(|at| at.elapsed() >= SHOT_EVERY) {
         p.shot_at = Some(Instant::now());
-        world::shoot(m, ped, v3(s.aim), s.weapon);
+        if world::fires_bullets(m, world::shot_weapon(s.weapon, held)) {
+            world::shoot(m, ped, v3(s.aim), s.weapon);
+        }
     }
     // Crouching only while standing: a crouch task would end a walk.
     if crouch_requested(s) {
@@ -7232,6 +7274,21 @@ mod tests {
             }
             assert_eq!(shown, fired, "frames {step_ms} ms apart");
         }
+    }
+
+    #[test]
+    fn a_throw_is_a_shot_with_what_was_in_the_hands_the_state_before() {
+        const BAT: u64 = 0x29e4_8687;
+        let mut history = firing(10..14, &[12]);
+        for (s, _) in &mut history {
+            s.weapon = if s.seq < 12 { BAT } else { world::UNARMED };
+        }
+        let mut seen = Some(9);
+        let shots = due_shots(&mut seen, &history, 1100);
+        assert_eq!(shots.iter().map(|s| (s.1, s.2)).collect::<Vec<_>>(), [(BAT, 12)]);
+        // Met right at the throw: the bat is still known from the states before.
+        let mut seen = Some(11);
+        assert_eq!(due_shots(&mut seen, &history, 1100).iter().map(|s| s.1).collect::<Vec<_>>(), [BAT]);
     }
 
     #[test]
