@@ -62,6 +62,8 @@ pub const WANTED: u32 = 1 << 24;
 /// Voice frames a server marks with how the listener hears them, over a radio or a phone
 /// channel ([`crate::proto::encode_voice_heard`]). Without it a game gets every frame plain.
 pub const VOICE_EFFECTS: u32 = 1 << 25;
+/// Door interaction rules and break-in reports.
+pub const DOOR_BREACH: u32 = 1 << 28;
 /// Bits that work not yet on main has taken, so no feature here takes one too.
 /// `1 << 20` stream models (branch feat/stream-models), `1 << 30` law tags (#505).
 const CLAIMED: u32 = 1 << 20 | 1 << 30;
@@ -103,9 +105,9 @@ const ENABLED: u32 = SHOVE
     | STREAM_SOUNDS
     | GESTURES
     | GESTURE_READY
-    | WANTED | VOICE_EFFECTS | BIG_BUNDLES; // MAP stays off
+    | WANTED | VOICE_EFFECTS | BIG_BUNDLES | DOOR_BREACH; // MAP stays off
 /// Every feature, MAP too. A new one goes here as well.
-const FEATURES: [u32; 25] = [
+const FEATURES: [u32; 26] = [
     BIG_BUNDLES,
     MAP,
     SHOVE,
@@ -131,6 +133,7 @@ const FEATURES: [u32; 25] = [
     GESTURE_READY,
     WANTED,
     VOICE_EFFECTS,
+    DOOR_BREACH,
 ];
 
 /// The Police category also contains story characters. Only the dispatch
@@ -203,6 +206,7 @@ fn negotiate(local: u32, peer: Option<u32>) -> Option<u32> {
     let mut bits = local & peer.unwrap_or(0) & (MAP | ENABLED);
     if bits & GESTURES == 0 { bits &= !GESTURE_READY; }
     if bits & GRAPPLE == 0 { bits &= !GRAPPLE_RENEW; }
+    if bits & EMPTY_WORLD == 0 { bits &= !DOOR_BREACH; }
     (bits != 0).then_some(bits)
 }
 pub fn offer() -> Option<u32> {
@@ -295,7 +299,7 @@ mod tests {
                     | STREAM_SOUNDS
                     | GESTURES
                     | GESTURE_READY
-                    | WANTED | VOICE_EFFECTS | BIG_BUNDLES
+                    | WANTED | VOICE_EFFECTS | BIG_BUNDLES | DOOR_BREACH
             )
         );
         assert_eq!(negotiate(ENABLED & !GRAPPLE, offer()), offer_without(GRAPPLE));
@@ -378,7 +382,7 @@ mod tests {
                     | STREAM_SOUNDS
                     | GESTURES
                     | GESTURE_READY
-                    | WANTED | VOICE_EFFECTS | BIG_BUNDLES
+                    | WANTED | VOICE_EFFECTS | BIG_BUNDLES | DOOR_BREACH
             )
         );
     }
@@ -549,6 +553,14 @@ mod tests {
         assert_eq!(accepted(Some(ordinary)), Some(ordinary));
         assert_eq!(accepted(Some(ordinary | GESTURE_READY)), Some(ordinary));
         assert_eq!(negotiate(before, Some(GESTURES | GESTURE_READY)), None);
+    }
+    #[test]
+    fn door_breach_requires_both_peers_and_empty_world_support() {
+        let old = ENABLED & !DOOR_BREACH;
+        assert_eq!(accepted(Some(old)), Some(old));
+        assert_eq!(negotiate(old, offer()), Some(old));
+        assert_eq!(accepted(Some(DOOR_BREACH)), None);
+        assert_eq!(accepted(Some(EMPTY_WORLD | DOOR_BREACH)), Some(EMPTY_WORLD | DOOR_BREACH));
     }
     #[test]
     fn snapshot_checks() {

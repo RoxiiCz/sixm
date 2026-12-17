@@ -74,8 +74,8 @@ are blocked, and selected story notification feeds are hidden. Focus is disabled
 and stamina is unlimited by default. Resources can set their own stamina drain.
 
 Loaded registered doors default to unlocked where the title exposes its door
-physics. An empty-world server resource can set a per-door lock with
-`SixM.SetDoorLocked` or a synced open ratio with `SixM.SetDoorOpen`. Higher game script overrides still take priority.
+physics. A resource can set a per-door lock with
+`SixM.SetDoorLocked` or a synced open ratio with `SixM.SetDoorOpen`. Higher game script overrides still take priority. Resources on any server can do this; see the [door policy](../modding/reference.md#door-policy).
 Place [sixm-ipl](../../resources/sixm-ipl/README.md) in your server's resources
 to choose which IPLs to remove.
 

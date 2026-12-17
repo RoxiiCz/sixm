@@ -1,6 +1,9 @@
 //! Streamed door policy and on-demand lookup for the supported title. Never retain engine pointers.
+mod interact;
+
 use crate::pool;
 use larp_mod_api::{Mod, Vector3, game, script::object};
+use larp_net::{Client, doors};
 
 fn read<const N: usize>(address: usize) -> Option<[u8; N]> {
     let mut bytes = [0; N];
@@ -165,8 +168,10 @@ pub fn report(m: &Mod, arg: Option<&str>) -> Result<String, String> {
         } else {
             "clear"
         };
-        let summary =
-            format!("{distance:.2}m id={id:016x} lock_bit={label} movement_block={movement}");
+        let summary = format!(
+            "{distance:.2}m id={id:016x} at=({:.2},{:.2},{:.2}) lock_bit={label} movement_block={movement}",
+            at.x, at.y, at.z
+        );
         let details = if index < PREVIEW {
             let loaded = object::door_system_get_is_physics_loaded(m, id);
             let closed = object::is_door_closed(m, id);
@@ -175,7 +180,7 @@ pub fn report(m: &Mod, arg: Option<&str>) -> Result<String, String> {
         } else {
             String::new()
         };
-        m.log(&format!("doorprobe: {summary} at=({:.2},{:.2},{:.2}){details} state_bit={bit} flags={flags:08x} profile={profile:?}",at.x,at.y,at.z));
+        m.log(&format!("doorprobe: {summary}{details} state_bit={bit} flags={flags:08x} profile={profile:?}"));
     }
     if total > PREVIEW {
         lines.push(format!(
@@ -384,7 +389,7 @@ fn rejects_stale_or_unallocated_door_handles() {
 }
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 const OVERRIDE: u64 = 0x395269f19e3f424e;
 #[derive(Default)]
@@ -395,6 +400,7 @@ struct Session {
     open_rules: BTreeMap<u64, f32>,
     open_applied: BTreeMap<u64, (u32, f32)>,
     open_unsupported_logged: bool,
+    interact: interact::Rules,
     held: BTreeMap<u64, bool>,
     /// Doors without a resource's rule default to unlocked
     /// (`unlock_doors`); without it they stay as the game has them.
@@ -403,19 +409,27 @@ struct Session {
     last: Option<Instant>,
     error: Option<String>,
 }
-static STATE: Mutex<Session> = Mutex::new(Session {
-    open_trial: None,
-    open_block_held: BTreeMap::new(),
-    rules: BTreeMap::new(),
-    open_rules: BTreeMap::new(),
-    open_applied: BTreeMap::new(),
-    open_unsupported_logged: false,
-    held: BTreeMap::new(),
+static STATE: LazyLock<Mutex<Session>> = LazyLock::new(|| Mutex::new(Session {
     unlock: true,
-    scan_cursor: 0,
-    last: None,
-    error: None,
-});
+    ..Session::default()
+}));
+
+impl Session {
+    /// A rule to apply, or an override or trial still to release.
+    fn has_work(&self) -> bool {
+        !self.rules.is_empty()
+            || !self.open_rules.is_empty()
+            || !self.held.is_empty()
+            || !self.open_block_held.is_empty()
+            || !self.open_applied.is_empty()
+            || self.open_trial.is_some()
+            || !self.interact.idle()
+    }
+}
+
+pub fn interact_snapshot(m: &Mod, args: &[serde_json::Value]) {
+    STATE.lock().unwrap().interact.snapshot(m, args);
+}
 
 fn decode(args: &[serde_json::Value]) -> Option<BTreeMap<u64, bool>> {
     let [serde_json::Value::Object(map)] = args else {
@@ -672,7 +686,7 @@ fn door_policy_clears_movement_flags_without_overriding_resource_locks() {
     assert_eq!(movement_override(true, None, 0, OPEN_BLOCK), Some(Release));
 }
 
-fn scan(m: &Mod, state: &mut Session) -> Result<(), String> {
+fn scan(m: &Mod, state: &mut Session, client: Option<&Client>, now: Instant) -> Result<(), String> {
     let (base, physics, table, bytes) = registry()?;
     if !m.native_exists(OVERRIDE)
         || !pool::matches_code(
@@ -699,6 +713,11 @@ fn scan(m: &Mod, state: &mut Session) -> Result<(), String> {
         }
         false
     };
+    let player = client.filter(|_| state.interact.tracks_reports())
+        .and_then(|_| game::player_ped(m))
+        .filter(|&ped| game::in_any_vehicle(m, ped) == Some(false));
+    let here = player.and_then(|ped| game::coords(m, ped));
+    state.interact.watch_player(player, now);
     let mut changes = 0;
     let mut seen = std::collections::BTreeSet::new();
     let mut doors: Vec<_> = entries(&bytes).collect();
@@ -714,35 +733,46 @@ fn scan(m: &Mod, state: &mut Session) -> Result<(), String> {
         {
             seen.insert(id);
         }
-        // Read flags and override masks together. Resolve physics only for changes.
-        let Some(data) = read::<0xa8>(door) else {
-            continue;
-        };
-        if data[..8] != (base + 0x633f2b0).to_le_bytes() || data[16..24] != id.to_le_bytes() {
-            continue;
-        }
-        let flags = u32::from_le_bytes(data[52..56].try_into().unwrap());
+        // Sample lock state before any policy changes on this tick.
+        let Some(data) = read::<0xa8>(door) else { continue };
+        let Some(record) = interact::Record::from_bytes(base, id, &data) else { continue };
+        let flags = record.flags;
         let layer = (data[0x78] & 1 != 0).then_some(data[0x7c] & 1 != 0);
         let higher = (8..=12).any(|i| data[0x40 + i * 8] & 1 != 0);
         let rule = state.rules.get(&id).copied();
         let open_rule = state.open_rules.get(&id).copied();
         let desired = desired_lock(state.unlock, rule, open_rule);
-        // Without `unlock_doors` only doors with an active rule — or an
-        // override we still hold that now needs releasing — are visited.
-        if desired.is_none()
-            && !state.held.contains_key(&id)
-            && !state.open_block_held.contains_key(&id)
-            && !state.open_applied.contains_key(&id)
-        {
+        let reports = client.is_some() && state.interact.reports(id);
+        let interaction = state.interact.pending(id);
+        if reports || interaction {
+            seen.insert(id);
+        }
+        let at = (interaction || (reports && here.is_some() && desired != Some(false)))
+            .then(|| position(base, physics, door, id)).flatten();
+        if let Some(client) = client.filter(|_| reports) {
+            let nearby = desired != Some(false) && here.zip(at).is_some_and(|(p, q)| {
+                doors::in_reach([p.x, p.y, p.z], [q.x, q.y, q.z])
+            });
+            state.interact.observe(m, client, id, record, nearby, now);
+        }
+        // Without automatic unlock, only rules and held overrides need writes.
+        if !interaction && desired.is_none() && !seen.contains(&id) {
             continue;
         }
         let mut loaded_cache = None;
         let mut loaded = || {
             *loaded_cache.get_or_insert_with(|| {
-                position(base, physics, door, id).is_some()
+                (if interaction || reports { at } else { position(base, physics, door, id) }).is_some()
                     && object::door_system_get_is_physics_loaded(m, id) == Some(true)
             })
         };
+        if interaction && state.interact.apply(m, base, id, door, record, &mut loaded) {
+            changes += 1;
+            if changes >= 16 {
+                state.scan_cursor += offset + 1;
+                return Ok(());
+            }
+        }
         // Work from the same door snapshot and charge all writes against the scan limit.
         // A lock rule yields the movement flag override as well as setting the lock bit.
         if update_open_block(
@@ -850,6 +880,7 @@ fn scan(m: &Mod, state: &mut Session) -> Result<(), String> {
     state.held.retain(|id, _| seen.contains(id));
     state.open_block_held.retain(|id, _| seen.contains(id));
     state.open_applied.retain(|id, _| seen.contains(id));
+    state.interact.forget_unseen(&seen);
     Ok(())
 }
 
@@ -861,9 +892,15 @@ fn release(m: &Mod, state: &mut Session) {
     state.open_unsupported_logged = false;
     let held = std::mem::take(&mut state.held);
     let open_block_held = std::mem::take(&mut state.open_block_held);
-    if !held.is_empty() || !open_block_held.is_empty() {
+    if !held.is_empty() || !open_block_held.is_empty() || state.interact.has_held() {
         if let Ok((base, _, _, bytes)) = registry() {
             for (id, door) in entries(&bytes) {
+                if state.interact.pending(id)
+                    && let Some(data) = read(door)
+                    && let Some(record) = interact::Record::from_bytes(base, id, &data)
+                {
+                    state.interact.release(m, base, id, door, record);
+                }
                 if let Some(&handle) = open_block_held.get(&id)
                     && pointer(door) == Some(base + 0x633f2b0)
                     && read(door + 0x10) == Some(id.to_le_bytes())
@@ -892,6 +929,7 @@ fn release(m: &Mod, state: &mut Session) {
             m.log("doors: registry unavailable on release")
         }
     }
+    state.interact.watch_player(None, Instant::now());
     state.last = None;
     state.error = None;
     state.scan_cursor = 0;
@@ -902,12 +940,16 @@ pub fn disconnected(m: &Mod) {
     release(m, &mut state);
     state.rules.clear();
     state.open_rules.clear();
+    state.interact = interact::Rules::default();
 }
 
-pub fn tick(m: &Mod, empty: bool, unlock: bool) {
+pub fn tick(m: &Mod, free: bool, unlock: bool, client: Option<&Client>) {
     let mut state = STATE.lock().unwrap();
     state.unlock = unlock;
-    if !empty {
+    // Any server's resources can set door rules. Without `unlock_doors` the
+    // scan runs only while a rule, or an override still to release, exists.
+    let active = free && (unlock || state.has_work());
+    if !active {
         if state.last.is_some() || state.open_trial.is_some() {
             release(m, &mut state)
         }
@@ -920,7 +962,7 @@ pub fn tick(m: &Mod, empty: bool, unlock: bool) {
         return;
     }
     if state.last.is_none() {
-        m.log("doors: empty-world door policy active")
+        m.log("doors: door policy active")
     }
     if let Some(trial) = state.open_trial.as_mut()
         && !trial.reported
@@ -944,8 +986,9 @@ pub fn tick(m: &Mod, empty: bool, unlock: bool) {
         release_open_trial(m, &trial);
     }
 
-    state.last = Some(Instant::now());
-    let error = scan(m, &mut state).err();
+    let now = Instant::now();
+    state.last = Some(now);
+    let error = scan(m, &mut state, client, now).err();
     if error != state.error {
         if let Some(e) = &error {
             m.log(&format!("doors: {e}"))

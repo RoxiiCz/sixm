@@ -183,6 +183,8 @@ pub trait Scripts: Send + Sync {
     fn event(&self, from: u32, name: String, args: Vec<serde_json::Value>);
     /// Player `from` sent a command line (`name args...`).
     fn command(&self, from: u32, line: String);
+    /// The local game reported a door interaction on this connection.
+    fn door_breach(&self, _from: u32, _session: u64, _door: u64, _how: crate::doors::BreachKind) {}
     fn session_command(&self, from: u32, _session: u64, line: String) {
         self.command(from, line);
     }
@@ -2363,6 +2365,17 @@ impl Handle {
     /// Player `id` and where their last state put them.
     pub fn player(&self, id: u32) -> Option<(PlayerInfo, Option<[f32; 3]>)> {
         hub(&self.hub).peers.get(&id).map(|p| (p.info.clone(), p.pos))
+    }
+
+    /// Fresh on-foot position for a door report from this connection.
+    pub fn door_breach_position(&self, id: u32, session: u64) -> Option<[f32; 3]> {
+        let h = hub(&self.hub);
+        let p = h.peers.get(&id)?;
+        let (position, at) = p.raw_pose?;
+        (p.session == session && p.announced && p.conn.close_reason().is_none()
+            && p.mod_bits & crate::world::DOOR_BREACH != 0
+            && p.mobility.free && p.alive && p.on_foot && at.elapsed() <= Duration::from_secs(2))
+            .then_some(position)
     }
 
     /// The weapon in hand (a hash) player `id`'s last state said. None when
@@ -4883,6 +4896,11 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                             }
                         } else if let Some(s) = scripts() {
                             match m {
+                                ClientMsg::Event { name, args } if name == crate::doors::BREACH => {
+                                    if let Some((door, how)) = crate::doors::parse_report(&args) {
+                                        s.door_breach(id, session, door, how);
+                                    }
+                                },
                                 ClientMsg::Event { name, args } => {
                                     if name == "sixm:mode" {
                                         if let Some(p) = hub(&shared).peers.get_mut(&id).filter(|p| p.session == session) {
@@ -5823,6 +5841,7 @@ fn a_server_without_wanted_levels_leaves_shared_wanted_out() {
                 | crate::world::GESTURE_READY
                 | crate::world::VOICE_EFFECTS
                 | crate::world::BIG_BUNDLES
+                | crate::world::DOOR_BREACH
         )
     );
     assert_eq!(welcome_bits(Some(SHARED_WANTED), true, true), Some(SHARED_WANTED));

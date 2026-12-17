@@ -1,4 +1,5 @@
 # Confirmed on own character. Remove unwanted rows; keep group headers.
+# Inventory tools such as snap-gun are carried in the inventory.
 [rifles]
 rifle 13a8dc79
 [pistols]
@@ -19,6 +20,7 @@ flash-grenade 82ace2d4
 flashlight eba4bbde
 binoculars 9b1c613c
 fishing-rod ccca787d
+snap-gun ee916660
 
 # Confirmed arrival, kind not verified: W-10 241c85a2, Hind 01b42dd9.
 # Unproven on own character. Disabled; comments are not grants.

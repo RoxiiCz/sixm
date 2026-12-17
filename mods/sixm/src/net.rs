@@ -1409,16 +1409,20 @@ pub fn tick(m: &Mod) {
             if let Event::Script { name, args } = &e
                 && name == "sixm:doors1"
             {
-                if empty_world {
-                    crate::door_probe::snapshot(m, args);
-                }
+                crate::door_probe::snapshot(m, args);
                 continue;
             }
             if let Event::Script { name, args } = &e
                 && name == "sixm:doors_open1"
             {
-                if empty_world {
-                    crate::door_probe::open_snapshot(m, args);
+                crate::door_probe::open_snapshot(m, args);
+                continue;
+            }
+            if let Event::Script { name, args } = &e
+                && name == larp_net::doors::SNAPSHOT
+            {
+                if view_now.mod_bits & larp_net::world::DOOR_BREACH != 0 {
+                    crate::door_probe::interact_snapshot(m, args);
                 }
                 continue;
             }

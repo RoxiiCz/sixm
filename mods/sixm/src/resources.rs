@@ -3583,6 +3583,14 @@ impl Runtime {
                 {
                     return Ok("Equipment needs free roam, alive and on foot.");
                 }
+                if let (None, Some(key)) = (&old, key.as_deref())
+                    && let Some(item) = weapon_hash(key).and_then(crate::inventory::tool)
+                {
+                    return Ok(match crate::inventory::add_item(&mm, ped, item) {
+                        Ok(()) => "Tool added to inventory.",
+                        Err(why) => why,
+                    });
+                }
                 let (start, selected, first, item) = match (old, key.as_deref()) {
                     (None, Some(id)) if VERIFIED.contains(&id) => {
                         (Instant::now(), false, true, u64::from_str_radix(id, 16).unwrap())
@@ -4169,6 +4177,12 @@ impl Runtime {
             }
             if game::in_any_vehicle(&mm, ped) != Some(false) {
                 return Ok((false, Some("in car")));
+            }
+            if let Some(item) = crate::inventory::tool(hash) {
+                return Ok(match crate::inventory::remove_item(&mm, ped, item) {
+                    Ok(()) => (true, None),
+                    Err(why) => (false, Some(why)),
+                });
             }
             Ok(match crate::world::remove_weapon(&mm, ped, hash) {
                 Some(true) => (true, None),

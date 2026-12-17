@@ -347,6 +347,13 @@ enum In {
         args: Vec<Json>,
         _queued: PlayerQueuePermit,
     },
+    DoorBreach {
+        from: u32,
+        session: u64,
+        door: u64,
+        how: larp_net::doors::BreachKind,
+        _queued: PlayerQueuePermit,
+    },
     Command {
         from: u32,
         session: u64,
@@ -503,6 +510,11 @@ impl Scripts for ToThread {
             return;
         };
         let _ = self.tx.send(In::Event { from, name, args, _queued: queued });
+    }
+    fn door_breach(&self, from: u32, session: u64, door: u64, how: larp_net::doors::BreachKind) {
+        if let Some(queued) = self.player_queue.reserve(from, PLAYER_QUEUE_ITEM_BYTES) {
+            let _ = self.tx.send(In::DoorBreach { from, session, door, how, _queued: queued });
+        }
     }
     fn command(&self, _from: u32, _line: String) {} // Require a connection on player commands.
     fn session_command(&self, from: u32, session: u64, line: String) {
@@ -1130,6 +1142,7 @@ impl Host {
                 let gone = self.player_data.borrow_mut().left(p.id, &p.key);
                 self.send(gone);
                 self.limits.borrow_mut().left(p.id);
+                self.doors.borrow_mut().left(p.id);
             }
             In::Died { player, killer, weapon } => {
                 let p = player_json(&player, None, self.handle.zone(player.id), None, None);
@@ -1279,6 +1292,14 @@ impl Host {
                             "#{from} sent event {name}, which no resource listens for: dropped"
                         ));
                     }
+                }
+            }
+            In::DoorBreach { from, session, door, how, .. } => {
+                let allowed = self.handle.door_breach_position(from, session).is_some_and(|position| {
+                    self.doors.borrow_mut().accept(from, door, how, position, Instant::now())
+                });
+                if allowed {
+                    self.fire_all("door_breached", &[from.into(), format!("{door:016x}").into(), how.as_str().into()]);
                 }
             }
             In::Command { from, session, queued, line, .. } => {
@@ -1660,7 +1681,7 @@ impl Host {
 
     /// The server's functions for a resource's scripts.
     fn api(&self, vm: &Vm, instance: Arc<()>, owner: u64) -> Result<(), String> {
-        doors::bind(vm, self.doors.clone(), self.handle.world().empty_world)?;
+        doors::bind(vm, self.doors.clone())?;
         if vm.name() == VOICE_RESOURCE {
             let h = self.handle.clone();
             vm.function("voice", "set_mode", move |_, (id, mode): (u32, u8)| {

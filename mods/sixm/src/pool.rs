@@ -61,6 +61,27 @@ fn query(at: usize) -> Option<Region> {
     (n != 0).then_some(r)
 }
 
+/// Change one aligned word in the title's writable heap, provided it still
+/// has the value the caller checked on this game tick.
+pub(crate) fn replace_heap_word(at: usize, old: u32, new: u32) -> bool {
+    use std::sync::atomic::AtomicU32;
+    if at % align_of::<AtomicU32>() != 0 {
+        return false;
+    }
+    let Some(r) = query(at) else { return false };
+    let inside = at
+        .checked_add(size_of::<u32>())
+        .zip(r.base.checked_add(r.size))
+        .is_some_and(|(end, limit)| end <= limit);
+    // Committed, private, read-write: the title's own heap.
+    if r.state != 0x1000 || r.kind != 0x20000 || r.protect & 0x1ff != 0x04 || !inside {
+        return false;
+    }
+    // SAFETY: this is an aligned word in live, committed game heap memory.
+    let word = unsafe { AtomicU32::from_ptr(at as *mut u32) };
+    word.compare_exchange(old, new, Relaxed, Relaxed).is_ok()
+}
+
 fn holds(at: usize, code: &[u8; 8]) -> bool {
     let mut there = [0; 8];
     copy(at, &mut there) && there == *code

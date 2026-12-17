@@ -870,6 +870,26 @@ impl Client {
     }
 
     #[cfg(test)]
+    pub(crate) fn connect_without_door_breach(addr: &str, name: &str, identity: Identity) -> Result<Client, Error> {
+        Self::connect_by(
+            addr,
+            name,
+            identity,
+            None,
+            HelloOffer {
+                outfits: Some(true),
+                street: true,
+                build: None,
+                things: false,
+                share: false,
+                mod_v1: crate::world::offer_without(crate::world::DOOR_BREACH),
+            },
+            Ways::usual(),
+            None,
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn connect_without_gesture_ready(addr: &str, name: &str, identity: Identity) -> Result<Client, Error> {
         Self::connect_by(
             addr,

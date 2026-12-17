@@ -147,6 +147,89 @@ fn door_open_policy_reaches_late_join_and_clears_on_stop() {
     drop(host);
     std::fs::remove_dir_all(dir).unwrap();
 }
+#[test]
+fn door_breach_reports_are_validated_and_open_rules_reach_both_clients() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    // No empty world: door rules and reports work on any server.
+    let dir = std::env::temp_dir().join(format!("sixm-breach-{}-{}", std::process::id(), server.addr.port()));
+    let resources = dir.join("resources");
+    let resource = resources.join("doors");
+    std::fs::create_dir_all(&resource).unwrap();
+    std::fs::write(resource.join("resource.toml"), r#"server_scripts = ["server.luau"]"#).unwrap();
+    let id = "6812ab5a722ab8ad";
+    std::fs::write(resource.join("server.luau"), format!(r#"
+        local door = "{id}"
+        SixM.SetDoorBreachPosition(door, {{x=1,y=2,z=3}})
+        SixM.SetDoorPickable(door, true)
+        SixM.SetDoorLocked(door, true)
+        on("door_breached", function(src, id, how)
+            SixM.SetDoorLocked(id, false)
+            SixM.SetDoorOpen(id, 1)
+            net.emit(-1, "doors:test_breached", src, id, how)
+        end)
+        net.on("doors:test_barrier", function(src) net.emit(src, "doors:test_barrier") end)
+    "#)).unwrap();
+    let host = Resources::start(&server, resources, Admins::default(), |line| println!("{line}"));
+    assert!(host.console("resources").contains("doors"));
+    let addr = server.addr.to_string();
+    let a = Client::connect(&addr, "reporter", Identity::generate().unwrap()).unwrap();
+    let b = Client::connect(&addr, "observer", Identity::generate().unwrap()).unwrap();
+    let receive = |client: &Client, expected: &[(&str, Json)]| {
+        let mut received = vec![false; expected.len()];
+        until("door events reach client", || {
+            for event in client.events() {
+                if let Event::Script { name, args } = event {
+                    for (i, (kind, body)) in expected.iter().enumerate() {
+                        received[i] |= name == *kind && json!(args) == *body;
+                    }
+                }
+            }
+            received.iter().all(|&got| got)
+        });
+    };
+    for c in [&a, &b] {
+        receive(c, &[(larp_net::doors::SNAPSHOT, json!([{id: {"interact":"pick", "report":true}}]))]);
+    }
+    let from = a.view().id.unwrap();
+    let send_state = |seq, pos| {
+        a.send_state(PlayerState { seq, pos, health: 100, ..PlayerState::default() });
+        until("reporter's position arrives", || server.handle().player(from).and_then(|(_, p)| p) == Some(pos));
+    };
+    let report = |key, how| a.emit(larp_net::doors::BREACH, vec![json!({"id": key, "how": how})]);
+    let reject_before_barrier = || {
+        a.emit("doors:test_barrier", vec![]);
+        until("the server processed the reports", || {
+            let events = a.events();
+            assert!(!events.iter().any(|e| matches!(e, Event::Script { name, .. } if name == "doors:test_breached")));
+            events.iter().any(|e| matches!(e, Event::Script { name, .. } if name == "doors:test_barrier"))
+        });
+    };
+    a.emit("sixm:mode", vec![json!(false)]);
+    send_state(1, [1., 2., 8.]);
+    report(id, "pick");
+    reject_before_barrier();
+    send_state(2, [1., 2., 4.]);
+    report("6812ab5a722ab8ae", "pick");
+    report(id, "force");
+    reject_before_barrier();
+    report(id, "pick");
+    for c in [&a, &b] {
+        receive(c, &[
+            ("doors:test_breached", json!([from, id, "pick"])),
+            ("sixm:doors1", json!([{id: false}])),
+            ("sixm:doors_open1", json!([{id: 1.0}])),
+        ]);
+    }
+    host.console("stop doors");
+    receive(&b, &[(larp_net::doors::SNAPSHOT, json!([{}]))]);
+    drop(a);
+    drop(b);
+    drop(host);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn shipped() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources")
 }
@@ -1640,7 +1723,7 @@ fn the_porting_guides_examples_run() {
 fn equipment_grants_are_local_to_one_recipient_and_limited() {
     for (policy, granted) in [("admins", false), ("everyone", true), ("nobody", false), ("bad", false)] {
         let vm = Vm::new("weapons", Limits::SERVER, |_| {}).unwrap();
-        vm.set("weapon_list", "pistol 362c337e\nspistol 362c337e\n").unwrap();
+        vm.set("weapon_list", "pistol 362c337e\nspistol 362c337e\n[tools]\nsnap-gun ee916660\n").unwrap();
         vm.load("fixture", r#"
             clock, count, admin = 0, 0, false
             function now() return clock end
@@ -1649,7 +1732,8 @@ fn equipment_grants_are_local_to_one_recipient_and_limited() {
             function net.emit(id, event, key)
                 assert(id == 7)
                 if event == "weapons:apply" then
-                    assert(key == "362c337e")
+                    assert(key == "362c337e" or key == "ee916660")
+                    last = key
                     count += 1
                 end
             end
@@ -1674,6 +1758,11 @@ fn equipment_grants_are_local_to_one_recipient_and_limited() {
         assert!(vm.fire("weapons:script", &[json!(7), json!("spis")]).is_empty());
         let extra = u8::from(policy == "admins" || granted);
         assert_eq!(vm.eval("return count").unwrap(), json!(u8::from(granted) + extra));
+        run("snap-gun");
+        assert_eq!(vm.eval("return count").unwrap(), json!(u8::from(granted) + 2 * extra));
+        if extra != 0 {
+            assert_eq!(vm.eval("return last").unwrap(), json!("ee916660"));
+        }
     }
 }
 
@@ -1930,6 +2019,10 @@ fn take_weapon_asks_the_players_game_and_reports_its_answer() {
     assert_eq!(next(&a, "weapons:remove"), Some(vec![json!("362c337e")]));
     a.emit("weapons:removed", vec![json!("362c337e"), json!(true), json!("")]);
     assert_eq!(next(&a, "police:taken"), Some(vec![json!({"id": ia, "hash": "362c337e", "ok": true})]));
+    a.command(&format!("seize {ib} EE916660"));
+    assert_eq!(next(&b, "weapons:remove"), Some(vec![json!("ee916660")]));
+    b.emit("weapons:removed", vec![json!("ee916660"), json!(false), json!("no slot")]);
+    assert_eq!(next(&a, "police:taken"), Some(vec![json!({"id": ib, "hash": "ee916660", "ok": false, "why": "no slot"})]));
     a.command("seize 999 362c337e");
     assert_eq!(
         next(&a, "police:taken"),

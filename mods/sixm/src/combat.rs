@@ -1582,7 +1582,8 @@ pub fn tick(m: &Mod, client: &Client, view: &View, wanted: &mut crate::wanted::S
     use larp_net::proto::EmptyParts as P;
     let empty = crate::net::empty_world(view) && crate::story::free(m);
     let part = |bit| empty && crate::net::empty_part(view, bit);
-    crate::door_probe::tick(m, empty, part(P::UNLOCK_DOORS));
+    let door_reports = (view.mod_bits & larp_net::world::DOOR_BREACH != 0).then_some(client);
+    crate::door_probe::tick(m, crate::story::free(m), part(P::UNLOCK_DOORS), door_reports);
     let stamina = part(P::UNLIMITED_STAMINA);
     let no_focus = part(P::DISABLE_FOCUS);
     let drain = stamina.then(crate::resources::stamina_drain);

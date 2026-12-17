@@ -7,7 +7,7 @@ local verified = {
     pistols = {"362c337e"},
     melee = {"29e48687", "0208ac5f", "027df103", "ed6e6008", "6b992eee", "d39bacd9"},
     thrown = {"517ab3f0", "25eae03c", "c24e18bf", "82ace2d4"},
-    tools = {"eba4bbde", "9b1c613c", "ccca787d"},
+    tools = {"eba4bbde", "9b1c613c", "ccca787d", "ee916660"},
 }
 local groups, available = {}, {}
 local kind = "pistols" -- legacy single-item list
@@ -98,7 +98,8 @@ end)
 local answer_ms = 5000
 local reasons = {}
 for _, why in {"bare hands", "not carried", "not in free roam", "no player", "dead", "in car",
-    "the game would not take it", "update FasterMP"} do
+    "the game would not take it", "update FasterMP", "unsupported build", "inventory not ready",
+    "no slot", "not committed"} do
     reasons[why] = true
 end
 local taking = {} -- player id -> the take still waiting for their game

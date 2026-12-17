@@ -54,6 +54,7 @@ mod native_task_order;
 mod car_doors;
 mod car_tune;
 mod door_probe;
+mod inventory;
 mod ipl_probe;
 mod ipl_test;
 mod money_hud;

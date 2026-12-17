@@ -338,7 +338,7 @@ fn whole_evening() {
     for pass in 0..2 {
         if pass == 1 {
             h.console("restart weapons");
-            h.output("weapons 1.1 restarted:");
+            h.output("weapons 1.2 restarted:");
         }
         p.client(0).emit("weapons:list", vec![]);
         until(deadline, "stock menu policy", || {

@@ -1,4 +1,4 @@
-# Nine small resources
+# Eleven small resources
 
 Each example stands alone. Use one new folder per example in the server's resources directory. Copy the TOML into `resource.toml` and each block below it into the named file. In a test server console use `refresh` then `start <folder>`; after edits use `restart <folder>`. Type slash commands in chat. See the [reference](reference.md) for limits.
 
@@ -299,3 +299,40 @@ register_command("servicehood", function()
     local ok, why = car.door("hood", not open)
     if not ok then ui.notify("Hood not changed: " .. (why or "unavailable")) end
 ~~~
+
+
+## 11. Sync a picked or forced door
+
+Run this resource on your server. Stand at your door, run
+`doorprobe 3` and copy its `id` and `at` into the example.
+The same resource sets the lock, interaction and open rules. Its handler below
+accepts either kind of report. A roleplay resource can check its own permissions
+for the player before changing the lock or triggering an alarm.
+
+```toml
+server_scripts = ["server.luau"]
+```
+
+`server.luau`
+
+```lua
+local door = "6812ab5a722ab8ad"
+
+SixM.SetDoorBreachPosition(door, {x = 10, y = 20, z = 3})
+SixM.SetDoorBreachable(door, true)
+SixM.SetDoorLocked(door, true)
+
+on("door_breached", function(src, id, how)
+    if id ~= door then return end
+    SixM.SetDoorLocked(id, false)
+    SixM.SetDoorOpen(id, 1)
+end)
+```
+
+Players with a Snap Gun can pick the door. Give one with `/weapon snap-gun` if
+the optional weapons resource allows it. Players without the tool can force
+the door when the game offers that interaction. Set the open ratio to `-1` if
+that is the opening direction for this door. `how` is `"unknown"` when a player
+with a Snap Gun gets in here, because this door offers both. A picked door can
+be locked again with `SixM.SetDoorLocked(door, true)`. A forced one stays
+unlocked in each game until that game reloads the door.
