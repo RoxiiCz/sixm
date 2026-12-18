@@ -41,7 +41,7 @@ Unnamed natives are listed under the block they lie in, which is a guess.
 | [OBJECT](OBJECT.md) | 179 | 40 | 2 | 8 |
 | [PAD](PAD.md) | 46 | 13 | 0 | 1 |
 | [PATH](PATH.md) | 111 | 39 | 0 | 1 |
-| [PED](PED.md) | 872 | 356 | 20 | 5 |
+| [PED](PED.md) | 872 | 358 | 22 | 5 |
 | [PERSCHAR](PERSCHAR.md) | 55 | 15 | 4 | 0 |
 | [PHYSICS](PHYSICS.md) | 27 | 5 | 0 | 0 |
 | [PLAYER](PLAYER.md) | 515 | 63 | 5 | 4 |

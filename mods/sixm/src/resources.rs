@@ -1372,6 +1372,33 @@ fn health_calls(vm: &Vm, m: &Mod) -> Result<(), String> {
     })
 }
 
+const ARMOUR_LIMIT: f64 = 100_000.0;
+
+fn armour_amount(n: f64) -> Result<f32, mlua::Error> {
+    if !(0.0..=ARMOUR_LIMIT).contains(&n) {
+        return Err(mlua::Error::runtime(format!(
+            "armour.set: armour is a number from 0 to {ARMOUR_LIMIT}"
+        )));
+    }
+    Ok(n as f32)
+}
+
+fn armour_calls(vm: &Vm, m: &Mod) -> Result<(), String> {
+    let mm = m.clone();
+    vm.function("armour", "get", move |_, ()| {
+        Ok(game::player_ped(&mm)
+            .and_then(|ped| crate::world::armour(&mm, ped))
+            .filter(|value| *value >= 0.0))
+    })?;
+    let mm = m.clone();
+    vm.function("armour", "set", move |_, n: f64| {
+        Ok(match crate::combat::set_armour(&mm, armour_amount(n)?) {
+            Some(value) => Value::Number(f64::from(value)),
+            None => Value::Boolean(false),
+        })
+    })
+}
+
 /// A hash a script gives: a whole number from 1, or hex text (`"0x"` first or
 /// not) of up to 8 digits.
 fn hash_of(v: &Value) -> Result<u32, String> {
@@ -3879,6 +3906,7 @@ impl Runtime {
         ground_markers(vm, &self.shared, crate::script_markers::supported(m))?;
         light_calls(vm, &self.shared, crate::script_lights::supported(m))?;
         health_calls(vm, m)?;
+        armour_calls(vm, m)?;
         outfit_calls(vm, m)?;
         ped_calls(vm, m)?;
         ped_set(vm, &self.shared)?;
@@ -5552,6 +5580,18 @@ mod input_tests {
     }
 
     #[test]
+    fn armour_set_takes_only_finite_amounts_in_range() {
+        use super::{ARMOUR_LIMIT, armour_amount};
+
+        for n in [0.0, 0.25, 50.5, ARMOUR_LIMIT] {
+            assert_eq!(armour_amount(n).unwrap(), n as f32);
+        }
+        for n in [-0.5, ARMOUR_LIMIT + 1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(armour_amount(n).is_err());
+        }
+    }
+
+    #[test]
     fn health_revive_takes_a_whole_point_or_none() {
         assert_eq!(revive_point(None, None, None), Ok(None));
         assert_eq!(
@@ -5630,6 +5670,20 @@ mod input_tests {
         );
         rt.start(&m, bundle);
         assert_eq!(rt.running["camera-get"].vm.eval("return { seen }").unwrap(), serde_json::json!([true]));
+    }
+
+    #[test]
+    fn armour_api_handles_a_resource_start_before_the_player_exists() {
+        let m = larp_mod_api::Mod::new(&bare_host::API, "armour-test").unwrap();
+        let mut rt = super::Runtime::default();
+        let script = "assert(armour.get() == nil)\nassert(armour.set(50) == false)";
+        let bundle = larp_net::Bundle::new(
+            "armour-test",
+            vec!["main.luau".into()],
+            [("main.luau".to_owned(), script.to_owned())].into(),
+        );
+        rt.start(&m, bundle);
+        assert!(rt.running.contains_key("armour-test"));
     }
 
     /// Resources in the game call each other's functions once they run, and

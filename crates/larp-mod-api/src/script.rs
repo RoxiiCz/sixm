@@ -5020,6 +5020,14 @@ pub mod ped {
     pub fn warp_ped_out_of_vehicle(m: &Mod, p0: Guid) -> Option<()> {
         m.call(crate::natives::ped::_WARP_PED_OUT_OF_VEHICLE, &Args::new().guid(p0)).map(|_| ())
     }
+    /// `float _GET_PED_ARMOUR_ZONE_MAX_HEALTH(Ped ped, int zone)`
+    pub fn get_ped_armour_zone_max_health(m: &Mod, ped: Guid, zone: i32) -> Option<f32> {
+        m.call(crate::natives::ped::_GET_PED_ARMOUR_ZONE_MAX_HEALTH, &Args::new().guid(ped).int(zone)).map(|r| r.float())
+    }
+    /// `void _FORCE_SET_PED_ARMOUR_ON_BODY_PART(Ped ped, float value, int zone, bool apply_damage)`
+    pub fn force_set_ped_armour_on_body_part(m: &Mod, ped: Guid, value: f32, zone: i32, apply_damage: bool) -> Option<()> {
+        m.call(crate::natives::ped::_FORCE_SET_PED_ARMOUR_ON_BODY_PART, &Args::new().guid(ped).float(value).int(zone).bool(apply_damage)).map(|_| ())
+    }
     /// `Any CREATE_PED(uint64_t model, Vector3 pos, float heading, bool is_network, bool p5, bool p6, Any p7, Vector3 p8, bool p9, Vector3 p10, int p11)`
     pub fn create_ped(m: &Mod, model: u64, pos: Vector3, heading: f32, is_network: bool, p5: bool, p6: bool, p7: u64, p8: Vector3, p9: bool, p10: Vector3, p11: i32) -> Option<u64> {
         m.call(crate::natives::ped::CREATE_PED, &Args::new().u64(model).vector(pos).float(heading).bool(is_network).bool(p5).bool(p6).u64(p7).vector(p8).bool(p9).vector(p10).int(p11)).map(|r| r.0[0])

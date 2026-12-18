@@ -2871,6 +2871,17 @@ pub mod ped {
     pub const _UPDATE_PED_WOUND_EFFECT: u64 = 0x726ee0b6994e3488;
     /// `void _WARP_PED_OUT_OF_VEHICLE(Ped p0)`
     pub const _WARP_PED_OUT_OF_VEHICLE: u64 = 0x44c88ed01f49e127;
+    /// `float _GET_PED_ARMOUR_ZONE_MAX_HEALTH(Ped ped, int zone)`
+    ///
+    /// Armour zone capacity. Live on PascalVodka: all six zones returned -1 on an unequipped player. Use
+    /// zones 0 through 5. Thanks to the Kerosene team for documenting the vital maximum.
+    pub const _GET_PED_ARMOUR_ZONE_MAX_HEALTH: u64 = 0x9b2b5774602469a3;
+    /// `void _FORCE_SET_PED_ARMOUR_ON_BODY_PART(Ped ped, float value, int zone, bool apply_damage)`
+    ///
+    /// Sets one existing armour zone (0 through 5). With apply_damage false it writes the value directly.
+    /// The true path can apply damage when reducing armour. Live on PascalVodka with false: 150 to 50, to
+    /// 150, to 0, with HP unchanged. Thanks to letilav0 and VISE contributors for documenting it.
+    pub const _FORCE_SET_PED_ARMOUR_ON_BODY_PART: u64 = 0xd4074d363491668f;
     /// `Any CREATE_PED(uint64_t model, Vector3 pos, float heading, bool is_network, bool p5, bool p6, Any p7, Vector3 p8, bool p9, Vector3 p10, int p11)`
     ///
     /// title+0x4BC8CF0. Asynchronous: queues the request (title+0xC4FF40) and gives back a promise box (a
@@ -6134,6 +6145,7 @@ pub use perschar::_FORCE_DESPAWN_PERSCHAR;
 pub use law::_FORCE_LAW_ON_LOCAL_PLAYER_IMMEDIATELY;
 pub use misc::_FORCE_LIGHTNING_FLASH_AT_COORDS;
 pub use ped::_FORCE_PED_DEATH;
+pub use ped::_FORCE_SET_PED_ARMOUR_ON_BODY_PART;
 pub use perschar::_FORCE_SPAWN_PERSCHAR;
 pub use ped::_GET_ACCURACY_AGAINST_LOCAL_PLAYER_MODIFIER;
 pub use weapon::_GET_AMMO_IN_CLIP_BY_INVENTORY_UID;
@@ -6197,6 +6209,7 @@ pub use ped::_GET_NUM_RESERVED_AMBIENT_PEDS_DESIRED;
 pub use ped::_GET_NUM_RESERVED_AMBIENT_PEDS_READY;
 pub use misc::_GET_OBJECT_FROM_INDEXED_ITEM;
 pub use entity::_GET_OPTIMAL_CARRY_CONFIG;
+pub use ped::_GET_PED_ARMOUR_ZONE_MAX_HEALTH;
 pub use ped::_GET_PED_BLACKBOARD_BOOL;
 pub use ped::_GET_PED_BLACKBOARD_FLOAT;
 pub use ped::_GET_PED_BLACKBOARD_HASH;
@@ -7841,6 +7854,8 @@ pub const ALL: &[(&str, &str, u64)] = &[
     ("PED", "_UNRESERVE_AMBIENT_PEDS", 0x859ae38e82b18f59),
     ("PED", "_UPDATE_PED_WOUND_EFFECT", 0x726ee0b6994e3488),
     ("PED", "_WARP_PED_OUT_OF_VEHICLE", 0x44c88ed01f49e127),
+    ("PED", "_GET_PED_ARMOUR_ZONE_MAX_HEALTH", 0x9b2b5774602469a3),
+    ("PED", "_FORCE_SET_PED_ARMOUR_ON_BODY_PART", 0xd4074d363491668f),
     ("PED", "CREATE_PED", 0x84fac91ed5fe7b56),
     ("PED", "_CREATE_PED_2", 0xc3a8018f37c83a00),
     ("PED", "CLONE_PED", 0xf6bf758c39719d5a),

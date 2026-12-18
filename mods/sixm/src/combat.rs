@@ -1170,6 +1170,15 @@ pub fn set_health(m: &Mod, health: i32) -> Option<i32> {
     game::health(m, ped)
 }
 
+pub(crate) fn set_armour(m: &Mod, amount: f32) -> Option<f32> {
+    let ped = game::player_ped(m)?;
+    let racing = crate::race::current_lock().is_some();
+    if !crate::story::free(m) || racing || life_sample(m, ped, game::health(m, ped)) != Some(false) {
+        return None;
+    }
+    world::set_armour(m, ped, amount)
+}
+
 /// Our player's `ped` to its full health, as god mode gives when switched
 /// on. A dead one is left as it is: bringing it back is a revive. None when
 /// its state or maximum could not be read, or the set failed: try again.

@@ -264,7 +264,7 @@
 | A2BACC75E3178AAF | _FORCE_PED_DEATH | void _FORCE_PED_DEATH(Ped p0, Vector3 p1, int p2) | db | title+0x4bca070 |
 | B0A8F2350D769A2F | FORCE_PED_MOTION_STATE | bool FORCE_PED_MOTION_STATE(Ped p0, int p1, Any p2, int p3, int p4) | db | title+0x4bca100 |
 | F4B8DDDEE91BD17F | FORCE_PED_TO_OPEN_PARACHUTE | void FORCE_PED_TO_OPEN_PARACHUTE(Ped p0) | db | title+0x4bca190 |
-| D4074D363491668F |  | slots `q q f i i` -> `-` |  | title+0x4bca200 |
+| D4074D363491668F | _FORCE_SET_PED_ARMOUR_ON_BODY_PART | void _FORCE_SET_PED_ARMOUR_ON_BODY_PART(Ped ped, float value, int zone, bool apply_damage) | ours | Sets one existing armour zone (0 through 5). With apply_damage false it writes the value directly. The true path can apply damage when reducing armour. Live on PascalVodka with false: 150 to 50, to 150, to 0, with HP unchanged. Thanks to letilav0 and VISE contributors for documenting it. |
 | 6938061DC7C7076C |  | slots `v q i` -> `q` |  | title+0x4bca2a0 |
 | A68945DD236D8C26 | _GET_ACCURACY_AGAINST_LOCAL_PLAYER_MODIFIER | float _GET_ACCURACY_AGAINST_LOCAL_PLAYER_MODIFIER(Ped p0) | db | title+0x4bca450 |
 | E3BB330878F7692A |  | slots `q q q i` -> `-` |  | title+0x4bca4d0 |
@@ -352,7 +352,7 @@
 | 1A1EA23ED253F291 |  | slots `q q q` -> `v` |  | title+0x4bcd040 |
 | 625203BDE08EB185 | _GET_PED_LAST_DROPPED_HAT | Entity _GET_PED_LAST_DROPPED_HAT(Ped ped) | untested | Static only, title+0x4BCD0D0. Historical reference only; class and current wear unknown. |
 | F70DA920004908BA |  | slots `v` -> `q` |  | title+0x4bcd140 |
-| 9B2B5774602469A3 |  | slots `q q i` -> `f` |  | title+0x4bcd1b0 |
+| 9B2B5774602469A3 | _GET_PED_ARMOUR_ZONE_MAX_HEALTH | float _GET_PED_ARMOUR_ZONE_MAX_HEALTH(Ped ped, int zone) | ours | Armour zone capacity. Live on PascalVodka: all six zones returned -1 on an unequipped player. Use zones 0 through 5. Thanks to the Kerosene team for documenting the vital maximum. |
 | D02624B2F79FC723 |  | slots `q q` -> `q` |  | title+0x4bcd240 |
 | 17CDB10CB8FF5BE9 | GET_PED_MAX_HEALTH | int GET_PED_MAX_HEALTH(Ped p0) | db | title+0x4bcd2c0 |
 | 49EC11AA34BD501D | _GET_PED_MAX_STAMINA | float _GET_PED_MAX_STAMINA(Ped p0) | db | title+0x4bcd340 |

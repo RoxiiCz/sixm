@@ -12,7 +12,7 @@
 //! slots, not a slot per argument: those are built here with [`Packed`].
 
 use larp_mod_api::natives as n;
-use larp_mod_api::{Args, Guid, Mod, Vector3, game};
+use larp_mod_api::{Args, Guid, Mod, Vector3, game, script};
 
 /// The player's own model, a character that is surely in memory.
 pub const PLAYER_MODEL_FALLBACK: u64 = 0xfbf1_dae4_1545_b75d;
@@ -1536,6 +1536,59 @@ pub fn armour(m: &Mod, ped: Guid) -> Option<f32> {
     m.call(GET_PED_TOTAL_ARMOUR, &Args::new().guid(ped))
         .map(|r| r.float())
         .filter(|a| a.is_finite())
+}
+
+const ARMOUR_ZONES: usize = 6;
+
+fn armour_targets(amount: f32, maxima: [f32; ARMOUR_ZONES]) -> Option<[f32; ARMOUR_ZONES]> {
+    let maxima = maxima.map(|max| if max == -1.0 { 0.0 } else { max });
+    if maxima.iter().any(|max| !max.is_finite() || *max < 0.0) {
+        return None;
+    }
+    let total: f64 = maxima.iter().copied().map(f64::from).sum();
+    if total == 0.0 {
+        return (amount == 0.0).then_some(maxima);
+    }
+    let share = (f64::from(amount) / total).min(1.0);
+    Some(maxima.map(|max| (f64::from(max) * share) as f32))
+}
+
+/// Set the total as the same share of every equipped zone's capacity.
+pub(crate) fn set_armour(m: &Mod, ped: Guid, amount: f32) -> Option<f32> {
+    let mut maxima = [0.0; ARMOUR_ZONES];
+    for (zone, max) in maxima.iter_mut().enumerate() {
+        *max = script::ped::get_ped_armour_zone_max_health(m, ped, zone as i32)?;
+    }
+    let targets = armour_targets(amount, maxima)?;
+    for (zone, target) in targets.into_iter().enumerate() {
+        if maxima[zone] > 0.0 {
+            // False sets the value directly. True routes reductions through damage.
+            script::ped::force_set_ped_armour_on_body_part(m, ped, target, zone as i32, false)?;
+        }
+    }
+    let value = armour(m, ped)?;
+    (value >= 0.0 && (value == 0.0 || maxima.iter().any(|max| *max > 0.0))).then_some(value)
+}
+
+#[test]
+fn armour_targets_use_equipped_zones_and_cap_the_total() {
+    let maxima = [-1.0, 150.0, -1.0, 50.0, 0.0, -1.0];
+    assert_eq!(
+        armour_targets(50.0, maxima),
+        Some([0.0, 37.5, 0.0, 12.5, 0.0, 0.0])
+    );
+    assert_eq!(
+        armour_targets(100_000.0, maxima),
+        Some([0.0, 150.0, 0.0, 50.0, 0.0, 0.0])
+    );
+    assert_eq!(armour_targets(0.0, maxima), Some([0.0; ARMOUR_ZONES]));
+    assert_eq!(
+        armour_targets(0.0, [-1.0; ARMOUR_ZONES]),
+        Some([0.0; ARMOUR_ZONES])
+    );
+    assert_eq!(armour_targets(50.0, [-1.0; ARMOUR_ZONES]), None);
+    assert_eq!(armour_targets(50.0, [f32::NAN; ARMOUR_ZONES]), None);
+    assert_eq!(armour_targets(50.0, [-2.0; ARMOUR_ZONES]), None);
 }
 
 pub fn max_health(m: &Mod, entity: Guid) -> Option<i32> {
