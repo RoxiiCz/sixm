@@ -1170,8 +1170,11 @@ pub fn set_health(m: &Mod, health: i32) -> Option<i32> {
     game::health(m, ped)
 }
 
-pub(crate) fn set_armour(m: &Mod, amount: f32) -> Option<f32> {
+pub(crate) fn set_armour(m: &Mod, amount: f32, target: Option<Guid>) -> Option<f32> {
     let ped = game::player_ped(m)?;
+    if target.is_some_and(|target| target != ped) {
+        return None;
+    }
     let racing = crate::race::current_lock().is_some();
     if !crate::story::free(m) || racing || life_sample(m, ped, game::health(m, ped)) != Some(false) {
         return None;

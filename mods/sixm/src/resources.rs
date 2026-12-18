@@ -1392,7 +1392,7 @@ fn armour_calls(vm: &Vm, m: &Mod) -> Result<(), String> {
     })?;
     let mm = m.clone();
     vm.function("armour", "set", move |_, n: f64| {
-        Ok(match crate::combat::set_armour(&mm, armour_amount(n)?) {
+        Ok(match crate::combat::set_armour(&mm, armour_amount(n)?, None) {
             Some(value) => Value::Number(f64::from(value)),
             None => Value::Boolean(false),
         })
@@ -5684,6 +5684,30 @@ mod input_tests {
         );
         rt.start(&m, bundle);
         assert!(rt.running.contains_key("armour-test"));
+    }
+
+    #[test]
+    fn armour_api_is_available_in_a_fivem_client_resource() {
+        let m = larp_mod_api::Mod::new(&bare_host::API, "armour-compat-test").unwrap();
+        let mut rt = super::Runtime::default();
+        rt.server = Some("a".repeat(64));
+        let script = r##"
+            assert(armour.get() == nil)
+            assert(armour.set(50) == false)
+            assert(GetPedArmour(PlayerPedId()) == 0)
+            assert(GetPedArmour(12345) == 0)
+            assert(select("#", SetPedArmour(12345, 50)) == 0)
+            assert(select("#", AddArmourToPed(12345, 25)) == 0)
+        "##;
+        let info = serde_json::to_string(&sixm_script::fivem::Info::default()).unwrap();
+        let bundle = larp_net::Bundle::new(
+            "armour-compat-test",
+            vec!["main.lua".into()],
+            [("main.lua".to_owned(), script.to_owned()), (sixm_script::fivem::INDEX.to_owned(), info)].into(),
+        );
+        rt.start(&m, bundle);
+        let vm = &rt.running["armour-compat-test"].vm;
+        assert!(vm.fivem_missing([script].into_iter()).is_empty());
     }
 
     /// Resources in the game call each other's functions once they run, and

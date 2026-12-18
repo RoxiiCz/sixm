@@ -769,6 +769,9 @@ Only with the [client game bindings](../../mods/sixm/src/fivem.rs). Use returned
 | `GetEntityHealth` | `e` | Integer health. | `GetEntityHealth(e)` |
 | `GetEntityMaxHealth` | `e` | Integer maximum health the game gives the entity; 0 for no entity. | `GetEntityHealth(e) / GetEntityMaxHealth(e)` |
 | `GetPedMaxHealth` | `ped` | Integer maximum health of a ped; 0 when it is not a ped. | `GetPedMaxHealth(PlayerPedId())` |
+| `GetPedArmour` | `p` | Whole armour points read from this client's ped, or 0 for an invalid handle or unavailable value. Uses game points, which can exceed 100. | `GetPedArmour(PlayerPedId())` |
+| `SetPedArmour` | `p, points` | Void. Sets armour on the local player's own ped in free roam while alive and outside races. Pass non-negative whole game points. The equipment's capacity caps the value. No effect with another ped, and positive points require equipped armour. | `SetPedArmour(PlayerPedId(),50)` |
+| `AddArmourToPed` | `p, points` | Void. Adds signed whole game points using the same limits as `SetPedArmour`. The result stays between zero and the equipment's capacity. | `AddArmourToPed(PlayerPedId(),10)` |
 | `IsEntityDead` | `e, ignored?` | Boolean dead flag. | `IsEntityDead(e,false)` |
 | `GetEntityModel` | `e` | Numeric low-53-bit token, not full model hash. | `GetEntityModel(e)` |
 | `GetOffsetFromEntityInWorldCoords` | `e, x, y, z` | World vector3 from local offset; each component finite and below 100000 in magnitude. | `GetOffsetFromEntityInWorldCoords(e,0,1,0)` |
